@@ -1,0 +1,8 @@
+flutter_native_splash:
+  color: "#102A43"
+  image: "assets/branding/mfgc_logo.jpg"
+  android_12:
+    color: "#102A43"
+    image: "assets/branding/mfgc_logo.jpg"
+  ios: true
+  android: true

@@ -1,0 +1,282 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sheeshaball/app/theme/app_theme.dart';
+import 'package:sheeshaball/core/constants/app_constants.dart';
+import 'package:sheeshaball/core/services/local_database_service.dart';
+import 'package:sheeshaball/core/widgets/app_widgets.dart';
+import 'package:sheeshaball/features/auth/presentation/auth_controller.dart';
+import 'package:sheeshaball/features/players/presentation/players_controller.dart';
+import 'package:sheeshaball/features/sessions/presentation/session_controller.dart';
+
+const _clubNamePrefKey = 'sheeshaball_club_name';
+
+final clubNameProvider =
+    AsyncNotifierProvider<ClubNameNotifier, String>(ClubNameNotifier.new);
+
+class ClubNameNotifier extends AsyncNotifier<String> {
+  @override
+  Future<String> build() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_clubNamePrefKey) ?? AppConstants.appTagline;
+  }
+
+  Future<void> setClubName(String name) async {
+    final trimmed = name.trim();
+    final value = trimmed.isEmpty ? AppConstants.appTagline : trimmed;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_clubNamePrefKey, value);
+    state = AsyncData(value);
+  }
+}
+
+final themeModeProvider =
+    NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
+
+class ThemeModeNotifier extends Notifier<ThemeMode> {
+  @override
+  ThemeMode build() => ThemeMode.system;
+
+  void setMode(ThemeMode mode) => state = mode;
+}
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  Future<void> _editClubName(
+    BuildContext context,
+    WidgetRef ref,
+    String currentName,
+  ) async {
+    final ctrl = TextEditingController(text: currentName);
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Club / Group Name'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Name shown on home header',
+            hintText: 'e.g. Sunset Pickleball Club',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (saved != null) {
+      await ref.read(clubNameProvider.notifier).setClubName(saved);
+    }
+  }
+
+  Future<void> _exportBackup(BuildContext context, WidgetRef ref) async {
+    try {
+      final json = await ref.read(localDatabaseProvider).exportFullDatabaseJson();
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/sheeshaball_backup.json');
+      await file.writeAsString(json);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          subject: 'Sheeshaball Full Backup',
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Backup failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _restoreBackup(BuildContext context, WidgetRef ref) async {
+    final ctrl = TextEditingController();
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restore Backup'),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 6,
+          decoration: const InputDecoration(
+            labelText: 'Paste sheeshaball_backup.json content',
+            hintText: '{"players": [...], "sessions": [...]}',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (raw == null || raw.trim().isEmpty) return;
+
+    try {
+      await ref.read(localDatabaseProvider).restoreFromDatabaseJson(raw);
+      await ref.read(playersProvider.notifier).refresh();
+      await ref.read(activeSessionProvider.notifier).refresh();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Backup restored & Elo recalculated.')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Restore failed: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
+    final organizer = ref.watch(authControllerProvider).value;
+    final isLocal = ref.watch(localModeProvider).value ?? false;
+    final clubName =
+        ref.watch(clubNameProvider).value ?? AppConstants.appTagline;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: Icon(
+                isLocal ? Icons.phone_android : Icons.cloud_done_outlined,
+              ),
+              title: Text(organizer?.displayName ?? 'Session Organizer'),
+              subtitle: Text(
+                isLocal
+                    ? 'Offline Local Mode • Saved on this phone'
+                    : (organizer?.email ?? 'Cloud Mode (Supabase)'),
+              ),
+              trailing: StatusBadge(
+                label: isLocal ? 'OFFLINE' : 'CLOUD',
+                color: isLocal ? AppColors.warning : AppColors.success,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Club & Group',
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.groups_outlined),
+              title: const Text('Club / Group Name'),
+              subtitle: Text(clubName),
+              trailing: const Icon(Icons.edit_outlined, size: 18),
+              onTap: () => _editClubName(context, ref, clubName),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Appearance',
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: SegmentedButton<ThemeMode>(
+                segments: const [
+                  ButtonSegment(value: ThemeMode.system, label: Text('System')),
+                  ButtonSegment(value: ThemeMode.light, label: Text('Light')),
+                  ButtonSegment(value: ThemeMode.dark, label: Text('Dark')),
+                ],
+                selected: {themeMode},
+                onSelectionChanged: (sel) {
+                  ref.read(themeModeProvider.notifier).setMode(sel.first);
+                },
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (isLocal) ...[
+            Text(
+              'Data & Backup',
+              style: Theme.of(context)
+                  .textTheme
+                  .titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.download_outlined),
+                    title: const Text('Export Full Backup (JSON)'),
+                    subtitle: const Text(
+                      'Save or share players, sessions, matches & brackets',
+                    ),
+                    onTap: () => _exportBackup(context, ref),
+                  ),
+                  const Divider(),
+                  ListTile(
+                    leading: const Icon(Icons.restore_outlined),
+                    title: const Text('Restore from Backup'),
+                    subtitle: const Text(
+                      'Import a Sheeshaball JSON backup & recalculate Elo',
+                    ),
+                    onTap: () => _restoreBackup(context, ref),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text(AppConstants.appName),
+              subtitle: Text(
+                '${AppConstants.appTagline} • Local Time (${DateTime.now().timeZoneName})',
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton.icon(
+            onPressed: () =>
+                ref.read(authControllerProvider.notifier).signOut(),
+            icon: const Icon(Icons.logout),
+            label: Text(isLocal ? 'Switch to Cloud / Sign In' : 'Sign Out'),
+          ),
+        ],
+      ),
+    );
+  }
+}
