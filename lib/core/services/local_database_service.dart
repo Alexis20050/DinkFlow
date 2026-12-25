@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sheeshaball/core/algorithms/elo_calculator.dart';
@@ -241,6 +242,35 @@ class LocalDatabaseService {
     await _save();
   }
 
+  /// Captures an in-memory JSON snapshot for instant undo rollback.
+  Future<String> captureLocalSnapshot() async {
+    final db = await _load();
+    return jsonEncode(db);
+  }
+
+  /// Restores an in-memory JSON snapshot for instant undo rollback.
+  Future<void> restoreLocalSnapshot(String rawJson) async {
+    final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+    const requiredKeys = [
+      'players',
+      'sessions',
+      'session_players',
+      'courts',
+      'matches',
+      'tournaments',
+    ];
+    _cache = {
+      for (final k in requiredKeys)
+        k: List<Map<String, dynamic>>.from(
+          ((decoded[k] as List?) ?? [])
+              .map((e) => Map<String, dynamic>.from(e as Map)),
+        ),
+    };
+    _ratingsDirty = true;
+    _recalculateLocalRatings(_cache!, force: true);
+    await _save();
+  }
+
   /// Swaps two waiting players' queue timestamps to bump order without resting.
   Future<void> swapQueueOrder({
     required String sessionId,
@@ -345,6 +375,9 @@ class LocalDatabaseService {
     required String fullName,
     String? nickname,
     PlayerGender gender = PlayerGender.male,
+    SkillLevel skillLevel = SkillLevel.intermediate,
+    double? skillRating,
+    String? duprId,
   }) async {
     final db = await _load();
     final now = DateTime.now().toUtc().toIso8601String();
@@ -356,7 +389,11 @@ class LocalDatabaseService {
           ? nickname.trim()
           : null,
       'gender': gender.dbValue,
-      'initial_skill_level': 'Intermediate',
+      'initial_skill_level': skillLevel.label,
+      'skill_rating': skillRating,
+      'dupr_id': (duprId != null && duprId.trim().isNotEmpty)
+          ? duprId.trim()
+          : null,
       'is_archived': false,
       'registered_at': now,
       'created_at': now,
@@ -397,6 +434,11 @@ class LocalDatabaseService {
     required String fullName,
     String? nickname,
     required PlayerGender gender,
+    SkillLevel? skillLevel,
+    double? skillRating,
+    bool updateSkillRating = false,
+    String? duprId,
+    bool updateDuprId = false,
   }) async {
     final db = await _load();
     final row = _list(db, 'players').firstWhere((p) => p['id'] == playerId);
@@ -404,6 +446,16 @@ class LocalDatabaseService {
     row['nickname'] =
         (nickname != null && nickname.trim().isNotEmpty) ? nickname.trim() : null;
     row['gender'] = gender.dbValue;
+    if (skillLevel != null) {
+      row['initial_skill_level'] = skillLevel.label;
+    }
+    if (updateSkillRating) {
+      row['skill_rating'] = skillRating;
+    }
+    if (updateDuprId) {
+      row['dupr_id'] =
+          (duprId != null && duprId.trim().isNotEmpty) ? duprId.trim() : null;
+    }
     await _save();
   }
 
@@ -414,6 +466,66 @@ class LocalDatabaseService {
     row['archived_at'] =
         archived ? DateTime.now().toUtc().toIso8601String() : null;
     await _save();
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPlayerRatingHistory(
+    String playerId, {
+    String format = 'doubles',
+  }) async {
+    final db = await _load();
+    const calc = EloCalculator();
+    final players = _list(db, 'players');
+    final playerIds = players.map((p) => p['id'] as String).toList();
+    final eloMatches = <EloMatchRecord>[];
+    for (final m in _list(db, 'matches')) {
+      final parts = (m['participants'] as List<dynamic>? ?? [])
+          .cast<Map<String, dynamic>>();
+      final teamA = parts
+          .where((p) => p['side'] == 'A')
+          .map((p) => p['player_id'] as String)
+          .toList();
+      final teamB = parts
+          .where((p) => p['side'] == 'B')
+          .map((p) => p['player_id'] as String)
+          .toList();
+      final completedAt = m['completed_at'] != null
+          ? (DateTime.tryParse(m['completed_at'] as String) ?? DateTime.utc(1970))
+          : DateTime.utc(1970);
+      eloMatches.add(EloMatchRecord(
+        matchId: m['id'] as String,
+        format: (m['format'] as String?) ?? 'doubles',
+        isRanked: (m['is_ranked'] as bool?) ?? false,
+        status: (m['status'] as String?) ?? 'pending',
+        winnerSide: m['winner_side'] as String?,
+        teamAPlayerIds: teamA,
+        teamBPlayerIds: teamB,
+        completedAt: completedAt,
+      ));
+    }
+    final res = calc.recalculateAll(
+      playerIds: playerIds,
+      matches: eloMatches,
+      format: format,
+    );
+    final sorted = List<EloMatchRecord>.from(eloMatches)
+      ..sort((a, b) => a.completedAt.compareTo(b.completedAt));
+    var running = 1200;
+    final history = <Map<String, dynamic>>[];
+    for (final m in sorted) {
+      final deltas = res.ratingDeltasByMatch[m.matchId];
+      if (deltas == null || !deltas.containsKey(playerId)) continue;
+      final delta = deltas[playerId]!;
+      final prev = running;
+      running += delta;
+      history.add({
+        'previous_rating': prev,
+        'rating_change': delta,
+        'new_rating': running,
+        'calculated_at': m.completedAt.toIso8601String(),
+        'match_id': m.matchId,
+      });
+    }
+    return history;
   }
 
   Future<List<Map<String, dynamic>>> fetchPlayerMatchHistory(
@@ -514,13 +626,28 @@ class LocalDatabaseService {
   // ---------------------------------------------------------------------------
   // Sessions & Courts
   // ---------------------------------------------------------------------------
+  Future<SessionStateData> fetchSessionById(String sessionId) async {
+    final db = await _load();
+    final row = _list(db, 'sessions')
+        .where((s) => s['id'] == sessionId)
+        .firstOrNull;
+    if (row == null) return const SessionStateData();
+    return _hydrateSessionData(db, row);
+  }
+
   Future<SessionStateData> fetchActiveSessionData() async {
     final db = await _load();
     final activeRow = _list(db, 'sessions')
         .where((s) => s['status'] == 'active')
         .lastOrNull;
     if (activeRow == null) return const SessionStateData();
+    return _hydrateSessionData(db, activeRow);
+  }
 
+  SessionStateData _hydrateSessionData(
+    Map<String, dynamic> db,
+    Map<String, dynamic> activeRow,
+  ) {
     final session = PlayingSession.fromJson(activeRow);
     final playersById = {
       for (final p in _list(db, 'players')) p['id'] as String: p
@@ -586,6 +713,12 @@ class LocalDatabaseService {
     });
   }
 
+  String _generateJoinCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rng = Random();
+    return List.generate(6, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
+
   Future<String> createSession({
     required String name,
     required String format,
@@ -598,6 +731,18 @@ class LocalDatabaseService {
     int? scoreCap,
     required int bestOf,
     required int restPeriodMinutes,
+    int? maxConsecutiveWins = 2,
+    int targetMatchMinutes = 15,
+    bool autoStage = true,
+    SessionFeeMode feeMode = SessionFeeMode.none,
+    double feeAmount = 0,
+    double courtRentRate = 0,
+    double sessionHours = 2.0,
+    double extraFees = 0,
+    double peakSurchargePerHour = 0,
+    int peakStartHour = 18,
+    double? peakHoursOverride,
+    String currencySymbol = '₱',
     required int courtCount,
     required List<String> playerIds,
   }) async {
@@ -622,6 +767,20 @@ class LocalDatabaseService {
       'score_cap': scoreCap,
       'best_of': bestOf,
       'rest_period_minutes': restPeriodMinutes,
+      'max_consecutive_wins': maxConsecutiveWins,
+      'target_match_minutes': targetMatchMinutes,
+      'auto_stage': autoStage,
+      'join_code': _generateJoinCode(),
+      'allow_self_checkin': true,
+      'fee_mode': feeMode.dbValue,
+      'fee_amount': feeAmount,
+      'court_rent_rate': courtRentRate,
+      'session_hours': sessionHours,
+      'extra_fees': extraFees,
+      'peak_surcharge_per_hour': peakSurchargePerHour,
+      'peak_start_hour': peakStartHour,
+      'peak_hours_override': peakHoursOverride,
+      'currency_symbol': currencySymbol,
       'started_at': now,
     });
 
@@ -632,6 +791,8 @@ class LocalDatabaseService {
         'court_number': i,
         'name': 'Court $i',
         'status': 'available',
+        'tier': 'open',
+        'mode_override': null,
         'current_match_id': null,
       });
     }
@@ -646,6 +807,11 @@ class LocalDatabaseService {
         'last_played_at': null,
         'games_played': 0,
         'consecutive_games': 0,
+        'games_offset': 0,
+        'partner_group_id': null,
+        'payment_status': 'unpaid',
+        'amount_paid': 0,
+        'is_guest': false,
       });
     }
 
@@ -653,10 +819,15 @@ class LocalDatabaseService {
     return sessionId;
   }
 
-  Future<void> addSessionPlayer(String sessionId, String playerId) async {
+  Future<void> addSessionPlayer(
+    String sessionId,
+    String playerId, {
+    bool isGuest = false,
+  }) async {
     final db = await _load();
     final now = DateTime.now().toUtc().toIso8601String();
-    final existing = _list(db, 'session_players')
+    final sessionPlayersList = _list(db, 'session_players');
+    final existing = sessionPlayersList
         .where((sp) =>
             sp['session_id'] == sessionId && sp['player_id'] == playerId)
         .firstOrNull;
@@ -666,7 +837,23 @@ class LocalDatabaseService {
       }
       existing['waiting_since'] = now;
     } else {
-      _list(db, 'session_players').add({
+      // Apply wave-fairness offset when joining an already running session
+      final hasCompleted = _list(db, 'matches').any(
+        (m) => m['session_id'] == sessionId && m['status'] == 'completed',
+      );
+      var offset = 0;
+      if (hasCompleted) {
+        final activeGps = sessionPlayersList
+            .where((sp) =>
+                sp['session_id'] == sessionId && sp['status'] != 'left_session')
+            .map((sp) => (sp['games_played'] as num?)?.toInt() ?? 0)
+            .toList()
+          ..sort();
+        if (activeGps.isNotEmpty) {
+          offset = activeGps[activeGps.length ~/ 2];
+        }
+      }
+      sessionPlayersList.add({
         'id': _uuid.v4(),
         'session_id': sessionId,
         'player_id': playerId,
@@ -675,7 +862,150 @@ class LocalDatabaseService {
         'last_played_at': null,
         'games_played': 0,
         'consecutive_games': 0,
+        'games_offset': offset,
+        'partner_group_id': null,
+        'payment_status': 'unpaid',
+        'amount_paid': 0,
+        'is_guest': isGuest,
       });
+    }
+    await _save();
+  }
+
+  Future<void> updateCourtConfig(
+    Court court, {
+    String? name,
+    CourtTier? tier,
+    MatchmakingMode? modeOverride,
+    bool clearModeOverride = false,
+  }) async {
+    final db = await _load();
+    final row = _list(db, 'courts').firstWhere((c) => c['id'] == court.id);
+    if (name != null && name.trim().isNotEmpty) {
+      row['name'] = name.trim();
+    }
+    if (tier != null) {
+      row['tier'] = tier.dbValue;
+    }
+    if (clearModeOverride) {
+      row['mode_override'] = null;
+    } else if (modeOverride != null) {
+      row['mode_override'] = modeOverride.dbValue;
+    }
+    await _save();
+  }
+
+  Future<void> substitutePlayerInMatch({
+    required String matchId,
+    required String outPlayerId,
+    required String inPlayerId,
+    bool markOutAsResting = true,
+  }) async {
+    final db = await _load();
+    final m = _list(db, 'matches').firstWhere((e) => e['id'] == matchId);
+    final parts = (m['participants'] as List<dynamic>? ?? [])
+        .cast<Map<String, dynamic>>();
+    if (parts.any((p) => p['player_id'] == inPlayerId)) {
+      throw const ValidationException('Replacement player is already in this match.');
+    }
+    final target = parts.where((p) => p['player_id'] == outPlayerId).firstOrNull;
+    if (target == null) return;
+    target['player_id'] = inPlayerId;
+
+    for (final sp in _list(db, 'session_players')) {
+      if (sp['session_id'] != m['session_id']) continue;
+      if (sp['player_id'] == outPlayerId) {
+        // Preserve waiting_since credit when stepping out / resting
+        sp['status'] = markOutAsResting ? 'resting' : 'available';
+      } else if (sp['player_id'] == inPlayerId) {
+        sp['status'] = 'playing';
+      }
+    }
+    await _save();
+  }
+
+  Future<void> linkDuo({
+    required String sessionId,
+    required String playerIdA,
+    required String playerIdB,
+  }) async {
+    final db = await _load();
+    final groupId = _uuid.v4().substring(0, 8);
+    for (final sp in _list(db, 'session_players')) {
+      if (sp['session_id'] != sessionId) continue;
+      if (sp['player_id'] == playerIdA || sp['player_id'] == playerIdB) {
+        sp['partner_group_id'] = groupId;
+      }
+    }
+    await _save();
+  }
+
+  Future<void> unlinkDuo({
+    required String sessionId,
+    required String playerId,
+  }) async {
+    final db = await _load();
+    final list = _list(db, 'session_players');
+    final target = list
+        .where((sp) => sp['session_id'] == sessionId && sp['player_id'] == playerId)
+        .firstOrNull;
+    final groupId = target?['partner_group_id'] as String?;
+    if (groupId == null) return;
+    for (final sp in list) {
+      if (sp['session_id'] == sessionId && sp['partner_group_id'] == groupId) {
+        sp['partner_group_id'] = null;
+      }
+    }
+    await _save();
+  }
+
+  Future<void> updatePaymentStatus({
+    required String sessionId,
+    required String playerId,
+    required PaymentStatus status,
+    double? amountPaid,
+  }) async {
+    final db = await _load();
+    final sp = _list(db, 'session_players')
+        .where((e) => e['session_id'] == sessionId && e['player_id'] == playerId)
+        .firstOrNull;
+    if (sp == null) return;
+    sp['payment_status'] = status.dbValue;
+    if (amountPaid != null) {
+      sp['amount_paid'] = amountPaid;
+    }
+    await _save();
+  }
+
+  Future<void> updateSessionFees({
+    required String sessionId,
+    required SessionFeeMode feeMode,
+    required double feeAmount,
+    double? courtRentRate,
+    double? sessionHours,
+    double? extraFees,
+    double? peakSurchargePerHour,
+    int? peakStartHour,
+    double? peakHoursOverride,
+    bool updatePeakHoursOverride = false,
+    String? currencySymbol,
+  }) async {
+    final db = await _load();
+    final s = _list(db, 'sessions').firstWhere((e) => e['id'] == sessionId);
+    s['fee_mode'] = feeMode.dbValue;
+    s['fee_amount'] = feeAmount;
+    if (courtRentRate != null) s['court_rent_rate'] = courtRentRate;
+    if (sessionHours != null) s['session_hours'] = sessionHours;
+    if (extraFees != null) s['extra_fees'] = extraFees;
+    if (peakSurchargePerHour != null) {
+      s['peak_surcharge_per_hour'] = peakSurchargePerHour;
+    }
+    if (peakStartHour != null) s['peak_start_hour'] = peakStartHour;
+    if (updatePeakHoursOverride) {
+      s['peak_hours_override'] = peakHoursOverride;
+    }
+    if (currencySymbol != null && currencySymbol.trim().isNotEmpty) {
+      s['currency_symbol'] = currencySymbol.trim();
     }
     await _save();
   }
@@ -719,7 +1049,19 @@ class LocalDatabaseService {
       );
     }
     final db = await _load();
+    final sessionCourts =
+        _list(db, 'courts').where((c) => c['session_id'] == court.sessionId);
+    if (sessionCourts.length <= 1) {
+      throw const ValidationException(
+        'Keep at least 1 court in an active session.',
+      );
+    }
     _list(db, 'courts').removeWhere((c) => c['id'] == court.id);
+    for (final m in _list(db, 'matches')) {
+      if (m['court_id'] == court.id) {
+        m['court_id'] = null;
+      }
+    }
     await _save();
   }
 

@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sheeshaball/core/algorithms/matchmaking_engine.dart';
 import 'package:sheeshaball/core/algorithms/score_validator.dart';
+import 'package:sheeshaball/core/errors/app_exception.dart';
 import 'package:sheeshaball/features/matches/data/matches_repository.dart';
 import 'package:sheeshaball/features/players/presentation/players_controller.dart';
 import 'package:sheeshaball/features/sessions/data/sessions_repository.dart';
@@ -13,6 +14,29 @@ final activeSessionProvider =
 
 class SessionController extends AsyncNotifier<SessionStateData> {
   final _engine = const MatchmakingEngine();
+  final List<({String label, String snapshot})> _undoRing = [];
+
+  bool get canUndo => _undoRing.isNotEmpty;
+  String? get lastUndoLabel => _undoRing.isEmpty ? null : _undoRing.last.label;
+
+  Future<void> _pushUndo(String label) async {
+    final snap =
+        await ref.read(sessionsRepositoryProvider).captureUndoSnapshot();
+    if (snap == null) return;
+    _undoRing.add((label: label, snapshot: snap));
+    if (_undoRing.length > 10) _undoRing.removeAt(0);
+  }
+
+  Future<bool> undoLastAction() async {
+    if (_undoRing.isEmpty) return false;
+    final entry = _undoRing.removeLast();
+    await ref
+        .read(sessionsRepositoryProvider)
+        .restoreUndoSnapshot(entry.snapshot);
+    await refresh();
+    ref.invalidate(playersProvider);
+    return true;
+  }
 
   @override
   Future<SessionStateData> build() async {
@@ -38,6 +62,18 @@ class SessionController extends AsyncNotifier<SessionStateData> {
     int? scoreCap,
     required int bestOf,
     required int restPeriodMinutes,
+    int? maxConsecutiveWins = 2,
+    int targetMatchMinutes = 15,
+    bool autoStage = true,
+    SessionFeeMode feeMode = SessionFeeMode.none,
+    double feeAmount = 0,
+    double courtRentRate = 0,
+    double sessionHours = 2.0,
+    double extraFees = 0,
+    double peakSurchargePerHour = 0,
+    int peakStartHour = 18,
+    double? peakHoursOverride,
+    String currencySymbol = '₱',
     required int courtCount,
     required List<String> playerIds,
   }) async {
@@ -53,6 +89,18 @@ class SessionController extends AsyncNotifier<SessionStateData> {
           scoreCap: scoreCap,
           bestOf: bestOf,
           restPeriodMinutes: restPeriodMinutes,
+          maxConsecutiveWins: maxConsecutiveWins,
+          targetMatchMinutes: targetMatchMinutes,
+          autoStage: autoStage,
+          feeMode: feeMode,
+          feeAmount: feeAmount,
+          courtRentRate: courtRentRate,
+          sessionHours: sessionHours,
+          extraFees: extraFees,
+          peakSurchargePerHour: peakSurchargePerHour,
+          peakStartHour: peakStartHour,
+          peakHoursOverride: peakHoursOverride,
+          currencySymbol: currencySymbol,
           courtCount: courtCount,
           playerIds: playerIds,
         );
@@ -93,6 +141,18 @@ class SessionController extends AsyncNotifier<SessionStateData> {
   }
 
   Future<void> removeCourt(Court court) async {
+    final data = state.value;
+    if (data != null && data.courts.length <= 1) {
+      throw const ValidationException(
+        'Keep at least 1 court in an active session.',
+      );
+    }
+    if (court.isOccupied || court.currentMatchId != null) {
+      throw const ValidationException(
+        'Cannot remove an occupied court. Complete, cancel, or reassign its match first.',
+      );
+    }
+    await _pushUndo('Delete ${court.name}');
     await ref.read(sessionsRepositoryProvider).removeCourt(court);
     await refresh();
   }
@@ -154,6 +214,7 @@ class SessionController extends AsyncNotifier<SessionStateData> {
   }
 
   Future<void> cancelMatch(String matchId, {String? reason}) async {
+    await _pushUndo('Match cancelled');
     await ref
         .read(sessionsRepositoryProvider)
         .cancelMatch(matchId, reason: reason);
@@ -168,6 +229,7 @@ class SessionController extends AsyncNotifier<SessionStateData> {
     bool walkoverCountsForStats = false,
     required String idempotencyKey,
   }) async {
+    await _pushUndo('Score recorded');
     await ref.read(matchesRepositoryProvider).completeMatch(
           matchId: matchId,
           games: games,
@@ -181,10 +243,122 @@ class SessionController extends AsyncNotifier<SessionStateData> {
     ref.invalidate(playersProvider);
   }
 
-  Future<void> endSession() async {
+  Future<void> swapQueueOrder(String playerIdA, String playerIdB) async {
     final session = state.value?.session;
     if (session == null) return;
-    await ref.read(sessionsRepositoryProvider).endSession(session.id);
+    await ref.read(sessionsRepositoryProvider).swapQueueOrder(
+          sessionId: session.id,
+          playerIdA: playerIdA,
+          playerIdB: playerIdB,
+        );
     await refresh();
+  }
+
+  Future<void> updateCourtConfig(
+    Court court, {
+    String? name,
+    CourtTier? tier,
+    MatchmakingMode? modeOverride,
+    bool clearModeOverride = false,
+  }) async {
+    await ref.read(sessionsRepositoryProvider).updateCourtConfig(
+          court,
+          name: name,
+          tier: tier,
+          modeOverride: modeOverride,
+          clearModeOverride: clearModeOverride,
+        );
+    await refresh();
+  }
+
+  Future<void> substitutePlayer({
+    required String matchId,
+    required String outPlayerId,
+    required String inPlayerId,
+    bool markOutAsResting = true,
+  }) async {
+    await _pushUndo('Player substituted');
+    await ref.read(sessionsRepositoryProvider).substitutePlayerInMatch(
+          matchId: matchId,
+          outPlayerId: outPlayerId,
+          inPlayerId: inPlayerId,
+          markOutAsResting: markOutAsResting,
+        );
+    await refresh();
+  }
+
+  Future<void> linkDuo(String playerIdA, String playerIdB) async {
+    final session = state.value?.session;
+    if (session == null) return;
+    await ref.read(sessionsRepositoryProvider).linkDuo(
+          sessionId: session.id,
+          playerIdA: playerIdA,
+          playerIdB: playerIdB,
+        );
+    await refresh();
+  }
+
+  Future<void> unlinkDuo(String playerId) async {
+    final session = state.value?.session;
+    if (session == null) return;
+    await ref
+        .read(sessionsRepositoryProvider)
+        .unlinkDuo(sessionId: session.id, playerId: playerId);
+    await refresh();
+  }
+
+  Future<void> updatePaymentStatus(
+    String playerId,
+    PaymentStatus status, {
+    double? amountPaid,
+  }) async {
+    final session = state.value?.session;
+    if (session == null) return;
+    await ref.read(sessionsRepositoryProvider).updatePaymentStatus(
+          sessionId: session.id,
+          playerId: playerId,
+          status: status,
+          amountPaid: amountPaid,
+        );
+    await refresh();
+  }
+
+  Future<void> updateSessionFees({
+    required SessionFeeMode feeMode,
+    required double feeAmount,
+    double? courtRentRate,
+    double? sessionHours,
+    double? extraFees,
+    double? peakSurchargePerHour,
+    int? peakStartHour,
+    double? peakHoursOverride,
+    bool updatePeakHoursOverride = false,
+    String? currencySymbol,
+  }) async {
+    final session = state.value?.session;
+    if (session == null) return;
+    await ref.read(sessionsRepositoryProvider).updateSessionFees(
+          sessionId: session.id,
+          feeMode: feeMode,
+          feeAmount: feeAmount,
+          courtRentRate: courtRentRate,
+          sessionHours: sessionHours,
+          extraFees: extraFees,
+          peakSurchargePerHour: peakSurchargePerHour,
+          peakStartHour: peakStartHour,
+          peakHoursOverride: peakHoursOverride,
+          updatePeakHoursOverride: updatePeakHoursOverride,
+          currencySymbol: currencySymbol,
+        );
+    await refresh();
+  }
+
+  Future<String?> endSession() async {
+    final session = state.value?.session;
+    if (session == null) return null;
+    final endedId = session.id;
+    await ref.read(sessionsRepositoryProvider).endSession(endedId);
+    await refresh();
+    return endedId;
   }
 }

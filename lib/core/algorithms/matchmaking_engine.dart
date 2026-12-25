@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:sheeshaball/core/constants/app_constants.dart';
 import 'package:sheeshaball/features/players/domain/player.dart';
 import 'package:sheeshaball/features/sessions/domain/session_models.dart';
 
@@ -11,6 +12,8 @@ class ProposedMatch {
     required this.teamB,
     required this.teamAAvgRating,
     required this.teamBAvgRating,
+    this.repeatPartners = 0,
+    this.avgWaitMinutes = 0,
   });
 
   final Court court;
@@ -19,13 +22,31 @@ class ProposedMatch {
   final List<SessionPlayer> teamB;
   final double teamAAvgRating;
   final double teamBAvgRating;
+  final int repeatPartners;
+  final int avgWaitMinutes;
 
   double get ratingDiff => (teamAAvgRating - teamBAvgRating).abs();
+
+  String get qualityLabel {
+    final parts = <String>[];
+    if (repeatPartners == 0) {
+      parts.add('Fresh pairs');
+    } else {
+      parts.add('$repeatPartners repeat');
+    }
+    parts.add(StarRatingHelper.balanceLabel(ratingDiff));
+    if (avgWaitMinutes > 0) {
+      parts.add('~${avgWaitMinutes}m wait');
+    }
+    return parts.join(' • ');
+  }
 
   ProposedMatch copyWith({
     Court? court,
     List<SessionPlayer>? teamA,
     List<SessionPlayer>? teamB,
+    int? repeatPartners,
+    int? avgWaitMinutes,
   }) {
     final newA = teamA ?? this.teamA;
     final newB = teamB ?? this.teamB;
@@ -36,6 +57,8 @@ class ProposedMatch {
       teamB: newB,
       teamAAvgRating: _avg(newA, format),
       teamBAvgRating: _avg(newB, format),
+      repeatPartners: repeatPartners ?? this.repeatPartners,
+      avgWaitMinutes: avgWaitMinutes ?? this.avgWaitMinutes,
     );
   }
 
@@ -61,6 +84,19 @@ class MatchmakingResult {
 class MatchmakingEngine {
   const MatchmakingEngine();
 
+  /// Computes wave-fairness offset for a late-joining player so they enter
+  /// at the session median instead of playing 4+ consecutive catch-up games.
+  static int computeLateJoinerOffset(List<SessionPlayer> currentPlayers) {
+    final active = currentPlayers
+        .where((sp) => sp.status != SessionAttendanceStatus.leftSession)
+        .map((sp) => sp.gamesPlayed)
+        .toList()
+      ..sort();
+    if (active.isEmpty) return 0;
+    final mid = active.length ~/ 2;
+    return active[mid];
+  }
+
   /// Generates unstarted match proposals for currently available courts and
   /// eligible players without mutating or locking any database state.
   MatchmakingResult generate({
@@ -69,11 +105,15 @@ class MatchmakingEngine {
     required List<SessionPlayer> sessionPlayers,
     required List<MatchRecord> sessionMatches,
     MatchmakingMode? modeOverride,
-    int? maxConsecutiveWins = 2,
+    int? maxConsecutiveWins,
+    Set<String> avoidPairKeys = const {},
+    DateTime? nowUtc,
     int? seed,
   }) {
+    final now = nowUtc ?? DateTime.now().toUtc();
     final rng = seed != null ? Random(seed) : Random();
     final mode = modeOverride ?? session.matchmakingMode;
+    final effectiveWinCap = maxConsecutiveWins ?? session.maxConsecutiveWins;
     final playersPerMatch = session.format == 'singles' ? 2 : 4;
 
     final availableCourts = courts
@@ -94,7 +134,7 @@ class MatchmakingEngine {
       }
     }
 
-    final eligible = sessionPlayers.where((sp) {
+    final rawEligible = sessionPlayers.where((sp) {
       if (!sp.status.isEligibleForMatch ||
           activePlayerIds.contains(sp.playerId)) {
         return false;
@@ -105,6 +145,19 @@ class MatchmakingEngine {
         _ => true,
       };
     }).toList();
+
+    // Respect rest cooldown unless enforcing it drops below playersPerMatch
+    List<SessionPlayer> eligible = rawEligible;
+    if (session.restPeriodMinutes > 0 && rawEligible.length >= playersPerMatch) {
+      final rested = rawEligible.where((sp) {
+        if (sp.lastPlayedAt == null) return true;
+        return now.difference(sp.lastPlayedAt!.toUtc()).inMinutes >=
+            session.restPeriodMinutes;
+      }).toList();
+      if (rested.length >= playersPerMatch) {
+        eligible = rested;
+      }
+    }
 
     if (availableCourts.isEmpty) {
       return MatchmakingResult(
@@ -141,6 +194,28 @@ class MatchmakingEngine {
     // Fair participation priority: fewest games -> avoid consecutive -> longest wait
     final sortedPool = _sortFairQueue(eligible);
 
+    // Per-court tier or per-court mode override dispatch when courts are customized
+    final hasPerCourtCustom = modeOverride == null &&
+        availableCourts.any(
+          (c) => c.tier != CourtTier.open || c.modeOverride != null,
+        );
+    if (hasPerCourtCustom && session.category != SessionCategory.mixed) {
+      return _generatePerCourtCustom(
+        session: session,
+        allCourts: courts,
+        availableCourts: availableCourts,
+        eligible: eligible,
+        sessionMatches: sessionMatches,
+        partnerCounts: partnerCounts,
+        opponentCounts: opponentCounts,
+        avoidPairKeys: avoidPairKeys,
+        effectiveWinCap: effectiveWinCap,
+        playersPerMatch: playersPerMatch,
+        now: now,
+        rng: rng,
+      );
+    }
+
     // Classic Pickleball Queue Rotation Modes
     if (mode == MatchmakingMode.paddleStack) {
       return _generatePaddleStack(
@@ -148,6 +223,8 @@ class MatchmakingEngine {
         eligible: eligible,
         format: session.format,
         playersPerMatch: playersPerMatch,
+        partnerCounts: partnerCounts,
+        now: now,
       );
     }
 
@@ -158,7 +235,9 @@ class MatchmakingEngine {
         sessionMatches: sessionMatches,
         format: session.format,
         playersPerMatch: playersPerMatch,
-        maxConsecutiveWins: maxConsecutiveWins,
+        maxConsecutiveWins: effectiveWinCap,
+        partnerCounts: partnerCounts,
+        now: now,
       );
     }
 
@@ -170,6 +249,8 @@ class MatchmakingEngine {
         sessionMatches: sessionMatches,
         format: session.format,
         playersPerMatch: playersPerMatch,
+        partnerCounts: partnerCounts,
+        now: now,
       );
     }
 
@@ -299,6 +380,7 @@ class MatchmakingEngine {
           mode: mode,
           partnerCounts: partnerCounts,
           opponentCounts: opponentCounts,
+          avoidPairKeys: avoidPairKeys,
           rng: rng,
         );
         proposals.add(_buildProposal(
@@ -306,6 +388,8 @@ class MatchmakingEngine {
           format: 'doubles',
           teamA: bestSplit.$1,
           teamB: bestSplit.$2,
+          partnerCounts: partnerCounts,
+          now: now,
         ));
       }
     }
@@ -360,12 +444,13 @@ class MatchmakingEngine {
     return null;
   }
 
-  /// Returns the next [count] players in queue order for the "Up Next" preview.
-  List<SessionPlayer> previewUpNext({
+  /// Returns up to [podCount] upcoming pods of players for multi-pod On-Deck views.
+  List<List<SessionPlayer>> previewUpNextPods({
     required PlayingSession session,
     required List<SessionPlayer> sessionPlayers,
     required List<MatchRecord> sessionMatches,
     MatchmakingMode? modeOverride,
+    int podCount = 3,
   }) {
     final mode = modeOverride ?? session.matchmakingMode;
     final playersPerMatch = session.format == 'singles' ? 2 : 4;
@@ -394,7 +479,121 @@ class MatchmakingEngine {
     final ordered = mode == MatchmakingMode.paddleStack
         ? _sortFifoQueue(eligible)
         : _sortFairQueue(eligible);
-    return ordered.take(playersPerMatch).toList();
+
+    final pods = <List<SessionPlayer>>[];
+    for (var i = 0; i < podCount; i++) {
+      final start = i * playersPerMatch;
+      if (start >= ordered.length) break;
+      final end = min(start + playersPerMatch, ordered.length);
+      final slice = ordered.sublist(start, end);
+      if (slice.length == playersPerMatch || i == 0) {
+        pods.add(slice);
+      }
+    }
+    return pods;
+  }
+
+  /// Returns the next [count] players in queue order for the "Up Next" preview.
+  List<SessionPlayer> previewUpNext({
+    required PlayingSession session,
+    required List<SessionPlayer> sessionPlayers,
+    required List<MatchRecord> sessionMatches,
+    MatchmakingMode? modeOverride,
+  }) {
+    final pods = previewUpNextPods(
+      session: session,
+      sessionPlayers: sessionPlayers,
+      sessionMatches: sessionMatches,
+      modeOverride: modeOverride,
+      podCount: 1,
+    );
+    return pods.isEmpty ? const [] : pods.first;
+  }
+
+  bool _matchesCourtTier(SessionPlayer sp, CourtTier tier, String format) {
+    if (tier == CourtTier.open || tier == CourtTier.king) return true;
+    final skill = sp.player.skillRating;
+    final rating = sp.player.ratingFor(format);
+    return switch (tier) {
+      CourtTier.beginner => (skill != null && skill < 3.0) ||
+          sp.player.initialSkillLevel == SkillLevel.beginner ||
+          rating < 1150,
+      CourtTier.intermediate => (skill != null && skill >= 3.0 && skill < 3.75) ||
+          sp.player.initialSkillLevel == SkillLevel.intermediate ||
+          (rating >= 1150 && rating < 1350),
+      CourtTier.competitive => (skill != null && skill >= 3.75) ||
+          sp.player.initialSkillLevel == SkillLevel.advanced ||
+          sp.player.initialSkillLevel == SkillLevel.open ||
+          rating >= 1350,
+      _ => true,
+    };
+  }
+
+  MatchmakingResult _generatePerCourtCustom({
+    required PlayingSession session,
+    required List<Court> allCourts,
+    required List<Court> availableCourts,
+    required List<SessionPlayer> eligible,
+    required List<MatchRecord> sessionMatches,
+    required Map<String, int> partnerCounts,
+    required Map<String, int> opponentCounts,
+    required Set<String> avoidPairKeys,
+    required int? effectiveWinCap,
+    required int playersPerMatch,
+    required DateTime now,
+    required Random rng,
+  }) {
+    final proposals = <ProposedMatch>[];
+    final usedIds = <String>{};
+
+    // Process specialized tier courts first so Open courts fill with remaining pool
+    final orderedCourts = List<Court>.from(availableCourts)
+      ..sort((a, b) {
+        final aSpec = a.tier == CourtTier.open ? 1 : 0;
+        final bSpec = b.tier == CourtTier.open ? 1 : 0;
+        if (aSpec != bSpec) return aSpec.compareTo(bSpec);
+        return a.courtNumber.compareTo(b.courtNumber);
+      });
+
+    for (final court in orderedCourts) {
+      final remaining =
+          eligible.where((sp) => !usedIds.contains(sp.playerId)).toList();
+      if (remaining.length < playersPerMatch) break;
+
+      var tierPool = remaining
+          .where((sp) => _matchesCourtTier(sp, court.tier, session.format))
+          .toList();
+      if (tierPool.length < playersPerMatch) {
+        // Graceful fallback to general pool when tier has fewer than 4 waiting
+        tierPool = remaining;
+      }
+
+      final courtMode = court.modeOverride ?? session.matchmakingMode;
+      final singleResult = generate(
+        session: session,
+        courts: [court],
+        sessionPlayers: tierPool,
+        sessionMatches: sessionMatches,
+        modeOverride: courtMode,
+        maxConsecutiveWins: effectiveWinCap,
+        avoidPairKeys: avoidPairKeys,
+        nowUtc: now,
+        seed: rng.nextInt(1 << 30),
+      );
+      if (singleResult.proposals.isNotEmpty) {
+        final p = singleResult.proposals.first;
+        proposals.add(p);
+        for (final sp in [...p.teamA, ...p.teamB]) {
+          usedIds.add(sp.playerId);
+        }
+      }
+    }
+
+    proposals.sort((a, b) => a.court.courtNumber.compareTo(b.court.courtNumber));
+    final waiting = _sortFairQueue(
+      eligible.where((sp) => !usedIds.contains(sp.playerId)).toList(),
+    );
+    return MatchmakingResult(proposals: proposals, waitingQueue: waiting);
   }
 
   MatchmakingResult _generatePaddleStack({
@@ -402,6 +601,8 @@ class MatchmakingEngine {
     required List<SessionPlayer> eligible,
     required String format,
     required int playersPerMatch,
+    Map<String, int> partnerCounts = const {},
+    DateTime? now,
   }) {
     final fifo = _sortFifoQueue(eligible);
     final maxMatches = min(availableCourts.length, fifo.length ~/ playersPerMatch);
@@ -414,6 +615,8 @@ class MatchmakingEngine {
           format: 'singles',
           teamA: [chunk[0]],
           teamB: [chunk[1]],
+          partnerCounts: partnerCounts,
+          now: now,
         ));
       } else {
         proposals.add(_buildProposal(
@@ -421,6 +624,8 @@ class MatchmakingEngine {
           format: 'doubles',
           teamA: [chunk[0], chunk[1]],
           teamB: [chunk[2], chunk[3]],
+          partnerCounts: partnerCounts,
+          now: now,
         ));
       }
     }
@@ -437,6 +642,8 @@ class MatchmakingEngine {
     required String format,
     required int playersPerMatch,
     int? maxConsecutiveWins,
+    Map<String, int> partnerCounts = const {},
+    DateTime? now,
   }) {
     final byId = {for (final sp in eligible) sp.playerId: sp};
     final usedIds = <String>{};
@@ -554,6 +761,8 @@ class MatchmakingEngine {
     required List<MatchRecord> sessionMatches,
     required String format,
     required int playersPerMatch,
+    Map<String, int> partnerCounts = const {},
+    DateTime? now,
   }) {
     // Court 1 is King Court. Winners from Court N+1 move up to Court N;
     // losers from Court 1 move down to Court 2 or back into the queue.
@@ -659,7 +868,7 @@ class MatchmakingEngine {
   List<SessionPlayer> _sortFairQueue(List<SessionPlayer> players) {
     final copy = List<SessionPlayer>.from(players);
     copy.sort((a, b) {
-      final gamesCmp = a.gamesPlayed.compareTo(b.gamesPlayed);
+      final gamesCmp = a.effectiveGames.compareTo(b.effectiveGames);
       if (gamesCmp != 0) return gamesCmp;
 
       final consecCmp = a.consecutiveGames.compareTo(b.consecutiveGames);
@@ -675,6 +884,7 @@ class MatchmakingEngine {
     required MatchmakingMode mode,
     required Map<String, int> partnerCounts,
     required Map<String, int> opponentCounts,
+    Set<String> avoidPairKeys = const {},
     required Random rng,
   }) {
     final splits = [
@@ -706,13 +916,34 @@ class MatchmakingEngine {
         }
       }
 
-      final cost = switch (mode) {
+      // Duo Lock bonus: strongly keep players sharing a partnerGroupId together
+      var duoBreakPenalty = 0.0;
+      for (final pa in a) {
+        if (pa.partnerGroupId == null) continue;
+        final partnerOnOtherTeam =
+            b.any((pb) => pb.partnerGroupId == pa.partnerGroupId);
+        if (partnerOnOtherTeam) duoBreakPenalty += 1000.0;
+      }
+
+      // Avoid-pair penalty
+      var avoidPenalty = 0.0;
+      if (avoidPairKeys.isNotEmpty) {
+        if (avoidPairKeys.contains(_pairKey(a[0].playerId, a[1].playerId))) {
+          avoidPenalty += 500.0;
+        }
+        if (avoidPairKeys.contains(_pairKey(b[0].playerId, b[1].playerId))) {
+          avoidPenalty += 500.0;
+        }
+      }
+
+      final baseCost = switch (mode) {
         MatchmakingMode.balanced =>
           ratingDiff * 2.0 + repeatPartners * 30.0 + repeatOpponents * 10.0,
         MatchmakingMode.rotatingDoubles =>
           repeatPartners * 120.0 + repeatOpponents * 35.0 + ratingDiff * 0.4,
         _ => rng.nextDouble(),
       };
+      final cost = baseCost + duoBreakPenalty + avoidPenalty;
 
       if (cost < bestScore) {
         bestScore = cost;
@@ -728,11 +959,30 @@ class MatchmakingEngine {
     required String format,
     required List<SessionPlayer> teamA,
     required List<SessionPlayer> teamB,
+    Map<String, int> partnerCounts = const {},
+    DateTime? now,
   }) {
     final avgA = teamA.fold<int>(0, (s, p) => s + p.player.ratingFor(format)) /
         teamA.length;
     final avgB = teamB.fold<int>(0, (s, p) => s + p.player.ratingFor(format)) /
         teamB.length;
+    var repeats = 0;
+    if (teamA.length == 2) {
+      repeats += partnerCounts[_pairKey(teamA[0].playerId, teamA[1].playerId)] ?? 0;
+    }
+    if (teamB.length == 2) {
+      repeats += partnerCounts[_pairKey(teamB[0].playerId, teamB[1].playerId)] ?? 0;
+    }
+    var avgWait = 0;
+    if (now != null) {
+      final all = [...teamA, ...teamB];
+      final totalMins = all.fold<int>(
+        0,
+        (sum, sp) =>
+            sum + max(0, now.difference(sp.waitingSince.toUtc()).inMinutes),
+      );
+      avgWait = (totalMins / all.length).round();
+    }
     return ProposedMatch(
       court: court,
       format: format,
@@ -740,6 +990,8 @@ class MatchmakingEngine {
       teamB: teamB,
       teamAAvgRating: avgA,
       teamBAvgRating: avgB,
+      repeatPartners: repeats,
+      avgWaitMinutes: avgWait,
     );
   }
 

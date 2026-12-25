@@ -131,6 +131,8 @@ class PlayersRepository {
     String? nickname,
     PlayerGender gender = PlayerGender.male,
     SkillLevel skillLevel = SkillLevel.intermediate,
+    double? skillRating,
+    String? duprId,
     int? initialSinglesRating,
     int? initialDoublesRating,
   }) async {
@@ -139,6 +141,9 @@ class PlayersRepository {
         fullName: fullName,
         nickname: nickname,
         gender: gender,
+        skillLevel: skillLevel,
+        skillRating: skillRating,
+        duprId: duprId,
       );
     }
     try {
@@ -209,6 +214,11 @@ class PlayersRepository {
     required String fullName,
     String? nickname,
     required PlayerGender gender,
+    SkillLevel? skillLevel,
+    double? skillRating,
+    bool updateSkillRating = false,
+    String? duprId,
+    bool updateDuprId = false,
   }) async {
     if (useLocalMode) {
       await _localDb!.updatePlayer(
@@ -216,6 +226,11 @@ class PlayersRepository {
         fullName: fullName,
         nickname: nickname,
         gender: gender,
+        skillLevel: skillLevel,
+        skillRating: skillRating,
+        updateSkillRating: updateSkillRating,
+        duprId: duprId,
+        updateDuprId: updateDuprId,
       );
       return;
     }
@@ -226,6 +241,11 @@ class PlayersRepository {
             ? nickname.trim()
             : null,
         'gender': gender.dbValue,
+        if (skillLevel != null) 'initial_skill_level': skillLevel.label,
+        if (updateSkillRating) 'skill_rating': skillRating,
+        if (updateDuprId)
+          'dupr_id':
+              (duprId != null && duprId.trim().isNotEmpty) ? duprId.trim() : null,
       }).eq('id', playerId);
     } catch (e) {
       throw ErrorMapper.map(e);
@@ -251,7 +271,9 @@ class PlayersRepository {
     String playerId, {
     String format = 'doubles',
   }) async {
-    if (useLocalMode) return const [];
+    if (useLocalMode) {
+      return _localDb!.fetchPlayerRatingHistory(playerId, format: format);
+    }
     try {
       return await _client!
           .from('rating_history')

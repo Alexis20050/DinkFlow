@@ -104,6 +104,18 @@ class SessionsRepository {
     int? scoreCap,
     required int bestOf,
     required int restPeriodMinutes,
+    int? maxConsecutiveWins = 2,
+    int targetMatchMinutes = 15,
+    bool autoStage = true,
+    SessionFeeMode feeMode = SessionFeeMode.none,
+    double feeAmount = 0,
+    double courtRentRate = 0,
+    double sessionHours = 2.0,
+    double extraFees = 0,
+    double peakSurchargePerHour = 0,
+    int peakStartHour = 18,
+    double? peakHoursOverride,
+    String currencySymbol = '₱',
     required int courtCount,
     required List<String> playerIds,
   }) async {
@@ -120,6 +132,18 @@ class SessionsRepository {
         scoreCap: scoreCap,
         bestOf: bestOf,
         restPeriodMinutes: restPeriodMinutes,
+        maxConsecutiveWins: maxConsecutiveWins,
+        targetMatchMinutes: targetMatchMinutes,
+        autoStage: autoStage,
+        feeMode: feeMode,
+        feeAmount: feeAmount,
+        courtRentRate: courtRentRate,
+        sessionHours: sessionHours,
+        extraFees: extraFees,
+        peakSurchargePerHour: peakSurchargePerHour,
+        peakStartHour: peakStartHour,
+        peakHoursOverride: peakHoursOverride,
+        currencySymbol: currencySymbol,
         courtCount: courtCount,
         playerIds: playerIds,
       );
@@ -322,5 +346,170 @@ class SessionsRepository {
     } catch (e) {
       throw ErrorMapper.map(e);
     }
+  }
+
+  Future<SessionStateData> fetchSessionById(String sessionId) async {
+    if (useLocalMode) {
+      return _localDb!.fetchSessionById(sessionId);
+    }
+    return fetchActiveSessionData();
+  }
+
+  Future<void> swapQueueOrder({
+    required String sessionId,
+    required String playerIdA,
+    required String playerIdB,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.swapQueueOrder(
+        sessionId: sessionId,
+        playerIdA: playerIdA,
+        playerIdB: playerIdB,
+      );
+    }
+  }
+
+  Future<void> updateCourtConfig(
+    Court court, {
+    String? name,
+    CourtTier? tier,
+    MatchmakingMode? modeOverride,
+    bool clearModeOverride = false,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.updateCourtConfig(
+        court,
+        name: name,
+        tier: tier,
+        modeOverride: modeOverride,
+        clearModeOverride: clearModeOverride,
+      );
+      return;
+    }
+    try {
+      await _client!.from('courts').update({
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        if (tier != null) 'tier': tier.dbValue,
+        if (clearModeOverride)
+          'mode_override': null
+        else if (modeOverride != null)
+          'mode_override': modeOverride.dbValue,
+      }).eq('id', court.id);
+    } catch (e) {
+      throw ErrorMapper.map(e);
+    }
+  }
+
+  Future<void> substitutePlayerInMatch({
+    required String matchId,
+    required String outPlayerId,
+    required String inPlayerId,
+    bool markOutAsResting = true,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.substitutePlayerInMatch(
+        matchId: matchId,
+        outPlayerId: outPlayerId,
+        inPlayerId: inPlayerId,
+        markOutAsResting: markOutAsResting,
+      );
+    }
+  }
+
+  Future<void> linkDuo({
+    required String sessionId,
+    required String playerIdA,
+    required String playerIdB,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.linkDuo(
+        sessionId: sessionId,
+        playerIdA: playerIdA,
+        playerIdB: playerIdB,
+      );
+    }
+  }
+
+  Future<void> unlinkDuo({
+    required String sessionId,
+    required String playerId,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.unlinkDuo(sessionId: sessionId, playerId: playerId);
+    }
+  }
+
+  Future<void> updatePaymentStatus({
+    required String sessionId,
+    required String playerId,
+    required PaymentStatus status,
+    double? amountPaid,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.updatePaymentStatus(
+        sessionId: sessionId,
+        playerId: playerId,
+        status: status,
+        amountPaid: amountPaid,
+      );
+    }
+  }
+
+  Future<void> updateSessionFees({
+    required String sessionId,
+    required SessionFeeMode feeMode,
+    required double feeAmount,
+    double? courtRentRate,
+    double? sessionHours,
+    double? extraFees,
+    double? peakSurchargePerHour,
+    int? peakStartHour,
+    double? peakHoursOverride,
+    bool updatePeakHoursOverride = false,
+    String? currencySymbol,
+  }) async {
+    if (useLocalMode) {
+      await _localDb!.updateSessionFees(
+        sessionId: sessionId,
+        feeMode: feeMode,
+        feeAmount: feeAmount,
+        courtRentRate: courtRentRate,
+        sessionHours: sessionHours,
+        extraFees: extraFees,
+        peakSurchargePerHour: peakSurchargePerHour,
+        peakStartHour: peakStartHour,
+        peakHoursOverride: peakHoursOverride,
+        updatePeakHoursOverride: updatePeakHoursOverride,
+        currencySymbol: currencySymbol,
+      );
+      return;
+    }
+    try {
+      await _client!.from('sessions').update({
+        'fee_mode': feeMode.dbValue,
+        'fee_amount': feeAmount,
+        if (courtRentRate != null) 'court_rent_rate': courtRentRate,
+        if (sessionHours != null) 'session_hours': sessionHours,
+        if (extraFees != null) 'extra_fees': extraFees,
+        if (peakSurchargePerHour != null)
+          'peak_surcharge_per_hour': peakSurchargePerHour,
+        if (peakStartHour != null) 'peak_start_hour': peakStartHour,
+        if (updatePeakHoursOverride) 'peak_hours_override': peakHoursOverride,
+        if (currencySymbol != null && currencySymbol.trim().isNotEmpty)
+          'currency_symbol': currencySymbol.trim(),
+      }).eq('id', sessionId);
+    } catch (e) {
+      throw ErrorMapper.map(e);
+    }
+  }
+
+  Future<String?> captureUndoSnapshot() async {
+    if (!useLocalMode) return null;
+    return _localDb!.captureLocalSnapshot();
+  }
+
+  Future<void> restoreUndoSnapshot(String snapshot) async {
+    if (!useLocalMode) return;
+    await _localDb!.restoreLocalSnapshot(snapshot);
   }
 }

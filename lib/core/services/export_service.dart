@@ -65,6 +65,62 @@ class ExportService {
     return buf.toString();
   }
 
+  /// Builds a DUPR-compatible CSV for club match uploads.
+  static String buildDuprMatchesCsv(List<MatchRecord> matches) {
+    final buf = StringBuffer();
+    buf.writeln(
+      'Match Date,Match Type,Team 1 Player 1,Team 1 Player 1 DUPR,Team 1 Player 2,Team 1 Player 2 DUPR,Team 2 Player 1,Team 2 Player 1 DUPR,Team 2 Player 2,Team 2 Player 2 DUPR,Team 1 Game 1,Team 2 Game 1',
+    );
+    for (final m in matches) {
+      if (m.status != 'completed') continue;
+      final a1 = m.teamAPlayers.isNotEmpty ? m.teamAPlayers[0] : null;
+      final a2 = m.teamAPlayers.length > 1 ? m.teamAPlayers[1] : null;
+      final b1 = m.teamBPlayers.isNotEmpty ? m.teamBPlayers[0] : null;
+      final b2 = m.teamBPlayers.length > 1 ? m.teamBPlayers[1] : null;
+      final dateStr = m.completedAt != null
+          ? AppConstants.formatLocalDate(m.completedAt!)
+          : '';
+      buf.writeln([
+        _csvEscape(dateStr),
+        m.format == 'singles' ? 'SINGLES' : 'DOUBLES',
+        _csvEscape(a1?.fullName ?? ''),
+        _csvEscape(a1?.duprId ?? ''),
+        _csvEscape(a2?.fullName ?? ''),
+        _csvEscape(a2?.duprId ?? ''),
+        _csvEscape(b1?.fullName ?? ''),
+        _csvEscape(b1?.duprId ?? ''),
+        _csvEscape(b2?.fullName ?? ''),
+        _csvEscape(b2?.duprId ?? ''),
+        m.teamAScore,
+        m.teamBScore,
+      ].join(','));
+    }
+    return buf.toString();
+  }
+
+  /// Formats a clean group-chat friendly payment reminder & summary.
+  static String buildUnpaidSummaryText({
+    required String sessionName,
+    required String currencySymbol,
+    required double perPlayerFee,
+    required List<SessionPlayer> players,
+  }) {
+    final paid = players.where((p) => p.paymentStatus.isSettled).toList();
+    final unpaid = players.where((p) => !p.paymentStatus.isSettled).toList();
+    final buf = StringBuffer();
+    buf.writeln('$sessionName — Fee Summary ($currencySymbol${perPlayerFee.toStringAsFixed(0)}/player)');
+    buf.writeln('Settled: ${paid.length}/${players.length}');
+    if (unpaid.isNotEmpty) {
+      buf.writeln('\nPending Payment (${unpaid.length}):');
+      for (final sp in unpaid) {
+        buf.writeln('• ${sp.player.displayName}');
+      }
+    } else {
+      buf.writeln('\nAll players settled!');
+    }
+    return buf.toString().trim();
+  }
+
   static String buildBackupJson({
     required List<Player> players,
     required List<MatchRecord> matches,

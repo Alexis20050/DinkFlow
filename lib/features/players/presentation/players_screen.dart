@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:sheeshaball/app/theme/app_theme.dart';
+import 'package:sheeshaball/core/constants/app_constants.dart';
 import 'package:sheeshaball/core/widgets/app_widgets.dart';
 import 'package:sheeshaball/features/players/data/players_repository.dart';
 import 'package:sheeshaball/features/players/domain/player.dart';
@@ -18,14 +19,19 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
   String _search = '';
   bool _showArchived = false;
   PlayerGender? _genderFilter;
+  String _sortBy = 'name'; // name | stars
 
   @override
   Widget build(BuildContext context) {
     final playersAsync = ref.watch(playersProvider);
+    final activeCount =
+        (playersAsync.value ?? []).where((p) => !p.isArchived).length;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Friends & Players'),
+        title: Text(activeCount > 0
+            ? 'Friends & Players ($activeCount)'
+            : 'Friends & Players'),
         actions: [
           IconButton(
             tooltip: 'Quick Add Multiple',
@@ -39,6 +45,13 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
           ),
         ],
       ),
+      floatingActionButton: _showArchived
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _openPlayerFormSheet(context),
+              icon: const Icon(Icons.person_add_alt_1),
+              label: const Text('Add Friend'),
+            ),
       body: Column(
         children: [
           Padding(
@@ -84,6 +97,13 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
                         onSelected: (sel) => setState(() =>
                             _genderFilter = sel ? PlayerGender.female : null),
                       ),
+                      const SizedBox(width: 8),
+                      FilterChip(
+                        label: const Text('By Stars ★'),
+                        selected: _sortBy == 'stars',
+                        onSelected: (v) =>
+                            setState(() => _sortBy = v ? 'stars' : 'name'),
+                      ),
                     ],
                   ),
                 ),
@@ -113,6 +133,32 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
                   return true;
                 }).toList();
 
+                if (_sortBy == 'stars') {
+                  filtered.sort((a, b) {
+                    final sa = StarRatingHelper.starsForPlayer(
+                      elo: a.doublesRating,
+                      explicitSkillRating: a.skillRating,
+                      rankedMatchesPlayed: a.doublesRankedMatches,
+                    );
+                    final sb = StarRatingHelper.starsForPlayer(
+                      elo: b.doublesRating,
+                      explicitSkillRating: b.skillRating,
+                      rankedMatchesPlayed: b.doublesRankedMatches,
+                    );
+                    final cmp = sb.compareTo(sa);
+                    if (cmp != 0) return cmp;
+                    return a.displayName
+                        .toLowerCase()
+                        .compareTo(b.displayName.toLowerCase());
+                  });
+                } else {
+                  filtered.sort(
+                    (a, b) => a.displayName
+                        .toLowerCase()
+                        .compareTo(b.displayName.toLowerCase()),
+                  );
+                }
+
                 if (filtered.isEmpty) {
                   return EmptyStateView(
                     icon: Icons.people_outline,
@@ -135,7 +181,7 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
                 return RefreshIndicator(
                   onRefresh: () => ref.read(playersProvider.notifier).refresh(),
                   child: ListView.separated(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
@@ -165,6 +211,7 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
       {Player? existing}) async {
     await showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => _PlayerFormSheet(existing: existing),
     );
@@ -173,6 +220,7 @@ class _PlayersScreenState extends ConsumerState<PlayersScreen> {
   Future<void> _openBatchAddSheet(BuildContext context) async {
     await showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => const _BatchAddPlayersSheet(),
     );
@@ -226,12 +274,25 @@ class _PlayerTile extends StatelessWidget {
                           label: player.gender.label,
                           color: genderColor,
                         ),
+                        const SizedBox(width: 6),
+                        StarRatingBadge(
+                          stars: StarRatingHelper.starsForPlayer(
+                            elo: player.doublesRating,
+                            explicitSkillRating: player.skillRating,
+                            rankedMatchesPlayed: player.doublesRankedMatches,
+                          ),
+                          compact: true,
+                        ),
                         const SizedBox(width: 8),
-                        Text(
-                          '${player.wins}W–${player.losses}L • ${player.winPercentage.toStringAsFixed(0)}%',
-                          style: AppTextStyles.tabular.copyWith(
-                            fontSize: 12,
-                            color: Theme.of(context).textTheme.bodySmall?.color,
+                        Flexible(
+                          child: Text(
+                            '${player.wins}W–${player.losses}L',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.tabular.copyWith(
+                              fontSize: 12,
+                              color: Theme.of(context).textTheme.bodySmall?.color,
+                            ),
                           ),
                         ),
                       ],
@@ -273,7 +334,9 @@ class _PlayerFormSheetState extends ConsumerState<_PlayerFormSheet> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameCtrl;
   late final TextEditingController _nickCtrl;
+  late final TextEditingController _duprCtrl;
   late PlayerGender _gender;
+  late double _stars;
   List<Player> _duplicates = [];
   bool _saving = false;
   String? _error;
@@ -283,14 +346,30 @@ class _PlayerFormSheetState extends ConsumerState<_PlayerFormSheet> {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.existing?.fullName ?? '');
     _nickCtrl = TextEditingController(text: widget.existing?.nickname ?? '');
+    _duprCtrl = TextEditingController(text: widget.existing?.duprId ?? '');
     _gender = widget.existing?.gender ?? PlayerGender.male;
+    _stars = widget.existing != null
+        ? StarRatingHelper.starsForPlayer(
+            elo: widget.existing!.doublesRating,
+            explicitSkillRating: widget.existing!.skillRating,
+            rankedMatchesPlayed: widget.existing!.doublesRankedMatches,
+          )
+        : 3.0;
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     _nickCtrl.dispose();
+    _duprCtrl.dispose();
     super.dispose();
+  }
+
+  SkillLevel _deriveSkillLevel(double stars) {
+    if (stars < 2.5) return SkillLevel.beginner;
+    if (stars < 3.5) return SkillLevel.intermediate;
+    if (stars < 4.5) return SkillLevel.advanced;
+    return SkillLevel.open;
   }
 
   Future<void> _checkDuplicates(String value) async {
@@ -315,11 +394,15 @@ class _PlayerFormSheetState extends ConsumerState<_PlayerFormSheet> {
       _error = null;
     });
     try {
+      final derivedLevel = _deriveSkillLevel(_stars);
       if (widget.existing == null) {
         await ref.read(playersProvider.notifier).addPlayer(
               fullName: _nameCtrl.text,
               nickname: _nickCtrl.text,
               gender: _gender,
+              skillLevel: derivedLevel,
+              skillRating: _stars,
+              duprId: _duprCtrl.text,
             );
       } else {
         await ref.read(playersProvider.notifier).updatePlayer(
@@ -327,6 +410,11 @@ class _PlayerFormSheetState extends ConsumerState<_PlayerFormSheet> {
               fullName: _nameCtrl.text,
               nickname: _nickCtrl.text,
               gender: _gender,
+              skillLevel: derivedLevel,
+              skillRating: _stars,
+              updateSkillRating: true,
+              duprId: _duprCtrl.text,
+              updateDuprId: true,
             );
       }
       if (mounted) Navigator.of(context).pop();
@@ -397,14 +485,7 @@ class _PlayerFormSheetState extends ConsumerState<_PlayerFormSheet> {
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _nickCtrl,
-                textCapitalization: TextCapitalization.words,
-                decoration:
-                    const InputDecoration(labelText: 'Nickname (Optional)'),
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               SegmentedButton<PlayerGender>(
                 segments: const [
                   ButtonSegment(
@@ -415,7 +496,34 @@ class _PlayerFormSheetState extends ConsumerState<_PlayerFormSheet> {
                 selected: {_gender},
                 onSelectionChanged: (s) => setState(() => _gender = s.first),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
+              StarRatingPicker(
+                value: _stars,
+                onChanged: (s) => setState(() => _stars = s),
+              ),
+              const SizedBox(height: 8),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: 10, bottom: 4),
+                title: const Text(
+                  'Optional Details (Nickname, DUPR ID)',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                children: [
+                  TextFormField(
+                    controller: _nickCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(labelText: 'Nickname'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: _duprCtrl,
+                    decoration: const InputDecoration(labelText: 'DUPR ID'),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+              const SizedBox(height: 14),
               FilledButton(
                 onPressed: _saving ? null : _save,
                 child: Text(_saving

@@ -14,6 +14,8 @@ import 'package:sheeshaball/features/players/presentation/players_controller.dar
 import 'package:sheeshaball/features/sessions/presentation/session_controller.dart';
 
 const _clubNamePrefKey = 'sheeshaball_club_name';
+const _themeModePrefKey = 'sheeshaball_theme_mode';
+const _daylightContrastPrefKey = 'sheeshaball_daylight_contrast';
 
 final clubNameProvider =
     AsyncNotifierProvider<ClubNameNotifier, String>(ClubNameNotifier.new);
@@ -39,9 +41,52 @@ final themeModeProvider =
 
 class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => ThemeMode.system;
+  ThemeMode build() {
+    _loadSaved();
+    return ThemeMode.system;
+  }
 
-  void setMode(ThemeMode mode) => state = mode;
+  Future<void> _loadSaved() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_themeModePrefKey);
+    final mode = switch (saved) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+    if (state != mode) state = mode;
+  }
+
+  Future<void> setMode(ThemeMode mode) async {
+    state = mode;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeModePrefKey, mode.name);
+  }
+}
+
+final highContrastDaylightProvider =
+    NotifierProvider<HighContrastDaylightNotifier, bool>(
+  HighContrastDaylightNotifier.new,
+);
+
+class HighContrastDaylightNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    _loadSaved();
+    return false;
+  }
+
+  Future<void> _loadSaved() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getBool(_daylightContrastPrefKey) ?? false;
+    if (state != saved) state = saved;
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_daylightContrastPrefKey, enabled);
+  }
 }
 
 class SettingsScreen extends ConsumerWidget {
@@ -52,32 +97,16 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     String currentName,
   ) async {
-    final ctrl = TextEditingController(text: currentName);
     final saved = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Club / Group Name'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Name shown on home header',
-            hintText: 'e.g. Sunset Pickleball Club',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text),
-            child: const Text('Save'),
-          ),
-        ],
+      builder: (_) => _TextPromptDialog(
+        title: 'Club / Group Name',
+        initialValue: currentName,
+        labelText: 'Name shown on home header',
+        hintText: 'e.g. Sunset Pickleball Club',
+        confirmLabel: 'Save',
       ),
     );
-    ctrl.dispose();
     if (saved != null) {
       await ref.read(clubNameProvider.notifier).setClubName(saved);
     }
@@ -105,32 +134,16 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   Future<void> _restoreBackup(BuildContext context, WidgetRef ref) async {
-    final ctrl = TextEditingController();
     final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Restore Backup'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 6,
-          decoration: const InputDecoration(
-            labelText: 'Paste sheeshaball_backup.json content',
-            hintText: '{"players": [...], "sessions": [...]}',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text),
-            child: const Text('Restore'),
-          ),
-        ],
+      builder: (_) => const _TextPromptDialog(
+        title: 'Restore Backup',
+        labelText: 'Paste sheeshaball_backup.json content',
+        hintText: '{"players": [...], "sessions": [...]}',
+        confirmLabel: 'Restore',
+        maxLines: 6,
       ),
     );
-    ctrl.dispose();
     if (raw == null || raw.trim().isEmpty) return;
 
     try {
@@ -139,7 +152,9 @@ class SettingsScreen extends ConsumerWidget {
       await ref.read(activeSessionProvider.notifier).refresh();
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Backup restored & Elo recalculated.')),
+          const SnackBar(
+            content: Text('Backup restored & star ratings refreshed.'),
+          ),
         );
       }
     } catch (e) {
@@ -209,19 +224,37 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: SegmentedButton<ThemeMode>(
-                segments: const [
-                  ButtonSegment(value: ThemeMode.system, label: Text('System')),
-                  ButtonSegment(value: ThemeMode.light, label: Text('Light')),
-                  ButtonSegment(value: ThemeMode.dark, label: Text('Dark')),
-                ],
-                selected: {themeMode},
-                onSelectionChanged: (sel) {
-                  ref.read(themeModeProvider.notifier).setMode(sel.first);
-                },
-              ),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: SegmentedButton<ThemeMode>(
+                    segments: const [
+                      ButtonSegment(
+                          value: ThemeMode.system, label: Text('System')),
+                      ButtonSegment(
+                          value: ThemeMode.light, label: Text('Light')),
+                      ButtonSegment(
+                          value: ThemeMode.dark, label: Text('Dark')),
+                    ],
+                    selected: {themeMode},
+                    onSelectionChanged: (sel) {
+                      ref.read(themeModeProvider.notifier).setMode(sel.first);
+                    },
+                  ),
+                ),
+                const Divider(),
+                SwitchListTile(
+                  title: const Text('Outdoor Daylight (High-Contrast)'),
+                  subtitle: const Text(
+                    'Boosts borders & contrast for bright outdoor courts',
+                  ),
+                  value: ref.watch(highContrastDaylightProvider),
+                  onChanged: (v) => ref
+                      .read(highContrastDaylightProvider.notifier)
+                      .setEnabled(v),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 16),
@@ -250,7 +283,7 @@ class SettingsScreen extends ConsumerWidget {
                     leading: const Icon(Icons.restore_outlined),
                     title: const Text('Restore from Backup'),
                     subtitle: const Text(
-                      'Import a Sheeshaball JSON backup & recalculate Elo',
+                      'Import a Sheeshaball JSON backup & refresh stats',
                     ),
                     onTap: () => _restoreBackup(context, ref),
                   ),
@@ -277,6 +310,69 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _TextPromptDialog extends StatefulWidget {
+  const _TextPromptDialog({
+    required this.title,
+    required this.labelText,
+    required this.hintText,
+    required this.confirmLabel,
+    this.initialValue = '',
+    this.maxLines = 1,
+  });
+
+  final String title;
+  final String labelText;
+  final String hintText;
+  final String confirmLabel;
+  final String initialValue;
+  final int maxLines;
+
+  @override
+  State<_TextPromptDialog> createState() => _TextPromptDialogState();
+}
+
+class _TextPromptDialogState extends State<_TextPromptDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLines: widget.maxLines,
+        decoration: InputDecoration(
+          labelText: widget.labelText,
+          hintText: widget.hintText,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _ctrl.text),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
   }
 }

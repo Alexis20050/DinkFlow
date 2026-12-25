@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sheeshaball/app/theme/app_theme.dart';
 import 'package:sheeshaball/core/algorithms/score_validator.dart';
@@ -12,11 +13,14 @@ class ScoreEntrySheet extends ConsumerStatefulWidget {
     super.key,
     required this.match,
     this.isCorrection = false,
+    this.nextCourtLabel,
     this.onCompleted,
+    this.onCompletedAndDeployNext,
   });
 
   final MatchRecord match;
   final bool isCorrection;
+  final String? nextCourtLabel;
   final Future<void> Function(
     List<GameScoreInput> games,
     String status,
@@ -24,6 +28,7 @@ class ScoreEntrySheet extends ConsumerStatefulWidget {
     bool walkoverCounts,
     String idempotencyKey,
   )? onCompleted;
+  final Future<void> Function()? onCompletedAndDeployNext;
 
   @override
   ConsumerState<ScoreEntrySheet> createState() => _ScoreEntrySheetState();
@@ -88,6 +93,7 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
     final nextA = (cur.scoreA + deltaA).clamp(0, 99);
     final nextB = (cur.scoreB + deltaB).clamp(0, 99);
     if (nextA == cur.scoreA && nextB == cur.scoreB) return;
+    HapticFeedback.selectionClick();
     _pushUndo();
     setState(() {
       _games[_activeGameIdx] = (scoreA: nextA, scoreB: nextB);
@@ -98,6 +104,7 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
 
   void _setExactScore({int? scoreA, int? scoreB}) {
     final cur = _games[_activeGameIdx];
+    HapticFeedback.lightImpact();
     _pushUndo();
     setState(() {
       _games[_activeGameIdx] = (
@@ -111,31 +118,11 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
 
   Future<void> _promptNumericScore(bool isTeamA) async {
     final cur = _games[_activeGameIdx];
-    final ctrl = TextEditingController(
-      text: (isTeamA ? cur.scoreA : cur.scoreB).toString(),
-    );
     final entered = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isTeamA ? 'Team A Score' : 'Team B Score'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Score'),
-          onSubmitted: (v) => Navigator.of(ctx).pop(int.tryParse(v.trim())),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(ctx).pop(int.tryParse(ctrl.text.trim())),
-            child: const Text('Set'),
-          ),
-        ],
+      builder: (_) => _ScorePromptDialog(
+        title: isTeamA ? 'Team A Score' : 'Team B Score',
+        initialValue: (isTeamA ? cur.scoreA : cur.scoreB).toString(),
       ),
     );
     if (entered != null && mounted) {
@@ -161,7 +148,7 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
     return list;
   }
 
-  Future<void> _submitStandard() async {
+  Future<void> _submitStandard({bool deployNext = false}) async {
     final played = _buildPlayedGames();
     final validationErr = ScoreValidator.validateMatch(
       games: played,
@@ -180,6 +167,29 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
       status: 'completed',
       winnerSide: null,
       walkoverCounts: false,
+      deployNext: deployNext,
+    );
+  }
+
+  Future<void> _submitQuickWinner(
+    String winnerSide, {
+    bool deployNext = false,
+  }) async {
+    final target = widget.match.targetScore;
+    final games = List.generate(
+      widget.match.bestOf == 3 ? 2 : 1,
+      (i) => GameScoreInput(
+        gameNumber: i + 1,
+        teamAScore: winnerSide == 'A' ? target : 0,
+        teamBScore: winnerSide == 'B' ? target : 0,
+      ),
+    );
+    await _executeSubmit(
+      games: games,
+      status: 'completed',
+      winnerSide: winnerSide,
+      walkoverCounts: false,
+      deployNext: deployNext,
     );
   }
 
@@ -197,6 +207,7 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
     required String status,
     required String? winnerSide,
     required bool walkoverCounts,
+    bool deployNext = false,
   }) async {
     setState(() {
       _submitting = true;
@@ -221,6 +232,9 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
               walkoverCountsForStats: walkoverCounts,
               idempotencyKey: _idempotencyKey,
             );
+      }
+      if (deployNext && widget.onCompletedAndDeployNext != null) {
+        await widget.onCompletedAndDeployNext!();
       }
       await ScoreDraftService.clearDraft(widget.match.id);
       if (mounted) Navigator.of(context).pop(true);
@@ -342,17 +356,76 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
               ),
             ],
             const SizedBox(height: 16),
+            if (widget.onCompletedAndDeployNext != null && !widget.isCorrection) ...[
+              FilledButton.icon(
+                onPressed: _submitting
+                    ? null
+                    : () => _submitStandard(deployNext: true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.bolt),
+                label: Text(
+                  _submitting
+                      ? 'Saving...'
+                      : 'Save & Send Next Pod${widget.nextCourtLabel != null ? ' to ${widget.nextCourtLabel}' : ''}',
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
             FilledButton.icon(
-              onPressed: _submitting ? null : _submitStandard,
+              onPressed: _submitting ? null : () => _submitStandard(),
               icon: const Icon(Icons.check_circle_outline),
               label: Text(_submitting ? 'Saving...' : 'Save Final Score'),
             ),
             if (!widget.isCorrection) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
+              Text(
+                'Quick Result (1-Tap Casual)',
+                style: Theme.of(context)
+                    .textTheme
+                    .labelSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton(
+                    child: OutlinedButton.icon(
+                      onPressed: _submitting
+                          ? null
+                          : () => _submitQuickWinner(
+                                'A',
+                                deployNext:
+                                    widget.onCompletedAndDeployNext != null,
+                              ),
+                      icon: const Icon(Icons.emoji_events_outlined, size: 16),
+                      label: const Text('Team A Won'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _submitting
+                          ? null
+                          : () => _submitQuickWinner(
+                                'B',
+                                deployNext:
+                                    widget.onCompletedAndDeployNext != null,
+                              ),
+                      icon: const Icon(Icons.emoji_events_outlined, size: 16),
+                      label: const Text('Team B Won'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
                       onPressed: _submitting
                           ? null
                           : () => _submitSpecial('walkover', 'A'),
@@ -361,7 +434,7 @@ class _ScoreEntrySheetState extends ConsumerState<ScoreEntrySheet> {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: OutlinedButton(
+                    child: TextButton(
                       onPressed: _submitting
                           ? null
                           : () => _submitSpecial('walkover', 'B'),
@@ -483,6 +556,60 @@ class _TeamScoreColumn extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ScorePromptDialog extends StatefulWidget {
+  const _ScorePromptDialog({
+    required this.title,
+    required this.initialValue,
+  });
+
+  final String title;
+  final String initialValue;
+
+  @override
+  State<_ScorePromptDialog> createState() => _ScorePromptDialogState();
+}
+
+class _ScorePromptDialogState extends State<_ScorePromptDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        decoration: const InputDecoration(labelText: 'Score'),
+        onSubmitted: (v) => Navigator.of(context).pop(int.tryParse(v.trim())),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop(int.tryParse(_ctrl.text.trim())),
+          child: const Text('Set'),
+        ),
+      ],
     );
   }
 }

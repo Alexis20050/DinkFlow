@@ -24,11 +24,17 @@ class PlayersController extends AsyncNotifier<List<Player>> {
     required String fullName,
     String? nickname,
     PlayerGender gender = PlayerGender.male,
+    SkillLevel skillLevel = SkillLevel.intermediate,
+    double? skillRating,
+    String? duprId,
   }) async {
     final created = await ref.read(playersRepositoryProvider).createPlayer(
           fullName: fullName,
           nickname: nickname,
           gender: gender,
+          skillLevel: skillLevel,
+          skillRating: skillRating,
+          duprId: duprId,
         );
     await refresh();
     return created;
@@ -48,12 +54,22 @@ class PlayersController extends AsyncNotifier<List<Player>> {
     required String fullName,
     String? nickname,
     required PlayerGender gender,
+    SkillLevel? skillLevel,
+    double? skillRating,
+    bool updateSkillRating = false,
+    String? duprId,
+    bool updateDuprId = false,
   }) async {
     await ref.read(playersRepositoryProvider).updatePlayer(
           playerId: playerId,
           fullName: fullName,
           nickname: nickname,
           gender: gender,
+          skillLevel: skillLevel,
+          skillRating: skillRating,
+          updateSkillRating: updateSkillRating,
+          duprId: duprId,
+          updateDuprId: updateDuprId,
         );
     await refresh();
   }

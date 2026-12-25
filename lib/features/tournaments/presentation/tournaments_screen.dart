@@ -42,6 +42,11 @@ class _TournamentsScreenState extends ConsumerState<TournamentsScreen> {
           ),
         ],
       ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _openCreateSheet(context),
+        icon: const Icon(Icons.emoji_events_outlined),
+        label: const Text('New Bracket'),
+      ),
       body: FutureBuilder<List<TournamentSummary>>(
         future: _future,
         builder: (context, snap) {
@@ -75,7 +80,7 @@ class _TournamentsScreenState extends ConsumerState<TournamentsScreen> {
               await _future;
             },
             child: ListView.separated(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
               itemCount: list.length,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (context, idx) {
@@ -109,6 +114,7 @@ class _TournamentsScreenState extends ConsumerState<TournamentsScreen> {
   Future<void> _openCreateSheet(BuildContext context) async {
     final createdId = await showModalBottomSheet<String>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => const _CreateTournamentSheet(),
     );
@@ -245,6 +251,7 @@ class _CreateTournamentSheetState
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       initialValue: _format,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Format'),
                       items: const [
                         DropdownMenuItem(
@@ -277,6 +284,7 @@ class _CreateTournamentSheetState
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       initialValue: _matchFormat,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Match Type'),
                       items: const [
                         DropdownMenuItem(value: 'doubles', child: Text('Doubles')),
@@ -295,9 +303,10 @@ class _CreateTournamentSheetState
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       initialValue: _seedingMode,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Seeding'),
                       items: const [
-                        DropdownMenuItem(value: 'rating', child: Text('By Rating')),
+                        DropdownMenuItem(value: 'rating', child: Text('By Star Rating')),
                         DropdownMenuItem(value: 'random', child: Text('Random')),
                         DropdownMenuItem(value: 'manual', child: Text('Manual Order')),
                       ],
@@ -310,6 +319,7 @@ class _CreateTournamentSheetState
                   Expanded(
                     child: DropdownButtonFormField<int>(
                       initialValue: _targetScore,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Target Score'),
                       items: const [
                         DropdownMenuItem(value: 11, child: Text('11')),
@@ -332,13 +342,13 @@ class _CreateTournamentSheetState
                 ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Ranked (Updates Elo)'),
+                title: const Text('Ranked (Updates Star Rating ★)'),
                 value: _isRanked,
                 onChanged: (v) => setState(() => _isRanked = v),
               ),
               const SizedBox(height: 10),
               Text(
-                'Select Competitors (${_selectedPlayers.length} selected${_matchFormat == 'doubles' ? ' — paired in order' : ''})',
+                'Select Competitors (${_selectedPlayers.length} selected${_format != 'rotating_round_robin' && _matchFormat == 'doubles' ? ' — paired in order' : ''})',
                 style: Theme.of(context)
                     .textTheme
                     .titleSmall

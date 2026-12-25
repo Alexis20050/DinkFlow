@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:sheeshaball/app/theme/app_theme.dart';
 import 'package:sheeshaball/core/constants/app_constants.dart';
@@ -185,12 +187,16 @@ class StatusBadge extends StatelessWidget {
             Icon(icon, size: 12, color: color),
             const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            style: AppTextStyles.tabular.copyWith(
-              color: color,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyles.tabular.copyWith(
+                color: color,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -211,13 +217,145 @@ class TierBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tier = RankTierInfo.forPlayer(
-      rating: rating,
-      rankedMatchesPlayed: rankedMatchesPlayed,
+    final stars = StarRatingHelper.starsFromElo(rating);
+    return StarRatingBadge(stars: stars, compact: true);
+  }
+}
+
+/// Displays a player's 5-star pickleball rating with gold star icons.
+class StarRatingBadge extends StatelessWidget {
+  const StarRatingBadge({
+    super.key,
+    required this.stars,
+    this.compact = false,
+    this.showLabel = false,
+  });
+
+  final double stars;
+  final bool compact;
+  final bool showLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final snapped = StarRatingHelper.snapHalfStar(stars);
+    final accent = StarRatingHelper.colorForStars(snapped);
+    final labelText = showLabel
+        ? '${StarRatingHelper.formatStars(snapped)} • ${StarRatingHelper.labelForStars(snapped)}'
+        : StarRatingHelper.formatStars(snapped);
+
+    if (compact) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: AppColors.accentGold.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: AppColors.accentGold.withValues(alpha: 0.5),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.star_rounded, size: 13, color: AppColors.courtGold),
+            const SizedBox(width: 3),
+            Text(
+              labelText,
+              style: AppTextStyles.tabular.copyWith(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: accent,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final fullStars = snapped.floor();
+    final hasHalf = (snapped - fullStars) >= 0.5;
+    final emptyStars = 5 - fullStars - (hasHalf ? 1 : 0);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppColors.accentGold.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: AppColors.accentGold.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < fullStars; i++)
+            const Icon(Icons.star_rounded, size: 15, color: AppColors.courtGold),
+          if (hasHalf)
+            const Icon(Icons.star_half_rounded,
+                size: 15, color: AppColors.courtGold),
+          for (var i = 0; i < emptyStars; i++)
+            const Icon(Icons.star_border_rounded,
+                size: 15, color: AppColors.courtGold),
+          const SizedBox(width: 5),
+          Text(
+            labelText,
+            style: AppTextStyles.tabular.copyWith(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w800,
+              color: accent,
+            ),
+          ),
+        ],
+      ),
     );
-    return StatusBadge(
-      label: tier.isPlacement ? 'Unranked' : '${tier.name} • $rating',
-      color: tier.color,
+  }
+}
+
+/// Interactive 2.0★–5.0★ half-star skill picker for player forms.
+class StarRatingPicker extends StatelessWidget {
+  const StarRatingPicker({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final snapped = StarRatingHelper.snapHalfStar(value);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'Skill Rating',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            StarRatingBadge(stars: snapped, showLabel: true),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: StarRatingHelper.selectableStars.map((s) {
+            final selected = (snapped - s).abs() < 0.01;
+            return ChoiceChip(
+              label: Text('★ ${s.toStringAsFixed(1)}'),
+              selected: selected,
+              onSelected: (_) => onChanged(s),
+            );
+          }).toList(),
+        ),
+      ],
     );
   }
 }
@@ -345,6 +483,79 @@ class ErrorStateView extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class LiveElapsedBadge extends StatefulWidget {
+  const LiveElapsedBadge({
+    super.key,
+    required this.startedAt,
+    this.targetMinutes = 15,
+  });
+
+  final DateTime startedAt;
+  final int targetMinutes;
+
+  @override
+  State<LiveElapsedBadge> createState() => _LiveElapsedBadgeState();
+}
+
+class _LiveElapsedBadgeState extends State<LiveElapsedBadge> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final elapsed =
+        DateTime.now().toUtc().difference(widget.startedAt.toUtc());
+    final totalSecs = elapsed.inSeconds < 0 ? 0 : elapsed.inSeconds;
+    final mins = totalSecs ~/ 60;
+    final secs = totalSecs % 60;
+    final isOverdue = mins >= widget.targetMinutes;
+    final color = isOverdue ? AppColors.warning : AppColors.courtTeal;
+    final formatted =
+        '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isOverdue ? Icons.timer_off_outlined : Icons.timer_outlined,
+            size: 12,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            formatted,
+            style: AppTextStyles.tabular.copyWith(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
+          ),
+        ],
       ),
     );
   }

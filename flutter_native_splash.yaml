@@ -1,8 +1,8 @@
 flutter_native_splash:
   color: "#102A43"
-  image: "assets/branding/mfgc_logo.jpg"
+  image: "assets/branding/sheeshaball_splash.png"
   android_12:
     color: "#102A43"
-    image: "assets/branding/mfgc_logo.jpg"
+    image: "assets/branding/sheeshaball_splash.png"
   ios: true
   android: true

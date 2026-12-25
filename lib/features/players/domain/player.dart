@@ -59,6 +59,8 @@ class Player {
     this.avatarUrl,
     this.gender = PlayerGender.male,
     this.initialSkillLevel = SkillLevel.intermediate,
+    this.skillRating,
+    this.duprId,
     required this.isArchived,
     this.archivedAt,
     required this.registeredAt,
@@ -80,6 +82,8 @@ class Player {
   final String? avatarUrl;
   final PlayerGender gender;
   final SkillLevel initialSkillLevel;
+  final double? skillRating;
+  final String? duprId;
   final bool isArchived;
   final DateTime? archivedAt;
   final DateTime registeredAt;
@@ -150,6 +154,8 @@ class Player {
       initialSkillLevel: SkillLevel.fromString(
         (json['initial_skill_level'] as String?) ?? 'Intermediate',
       ),
+      skillRating: (json['skill_rating'] as num?)?.toDouble(),
+      duprId: json['dupr_id'] as String?,
       isArchived: (json['is_archived'] as bool?) ?? false,
       archivedAt: json['archived_at'] != null
           ? DateTime.parse(json['archived_at'] as String)

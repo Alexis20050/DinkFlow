@@ -20,8 +20,25 @@ class HomeScreen extends ConsumerWidget {
     final clubName =
         ref.watch(clubNameProvider).value ?? AppConstants.appTagline;
 
-    final totalPlayers =
-        (playersAsync.value ?? []).where((p) => !p.isArchived).length;
+    final activePlayers =
+        (playersAsync.value ?? []).where((p) => !p.isArchived).toList();
+    final totalPlayers = activePlayers.length;
+    final topPlayers = List.of(activePlayers)
+      ..sort((a, b) {
+        final sa = StarRatingHelper.starsForPlayer(
+          elo: a.doublesRating,
+          explicitSkillRating: a.skillRating,
+          rankedMatchesPlayed: a.doublesRankedMatches,
+        );
+        final sb = StarRatingHelper.starsForPlayer(
+          elo: b.doublesRating,
+          explicitSkillRating: b.skillRating,
+          rankedMatchesPlayed: b.doublesRankedMatches,
+        );
+        final cmp = sb.compareTo(sa);
+        if (cmp != 0) return cmp;
+        return b.doublesRating.compareTo(a.doublesRating);
+      });
     final sessionData = sessionAsync.value;
     final activeSession = sessionData?.session;
 
@@ -101,81 +118,149 @@ class HomeScreen extends ConsumerWidget {
                 onStart: () => _openCreateSession(context),
               ),
             const SizedBox(height: 18),
-            const SectionHeader(title: 'Club Overview'),
-            const SizedBox(height: 10),
-            GridView.count(
-              crossAxisCount: 2,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 1.72,
-              children: [
-                _MetricCard(
-                  label: 'Registered Players',
-                  value: '$totalPlayers',
-                  icon: Icons.people_outline,
-                  accent: AppColors.courtBlue,
+            if (activeSession != null) ...[
+              const SectionHeader(title: 'Live Overview'),
+              const SizedBox(height: 10),
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 1.72,
+                children: [
+                  _MetricCard(
+                    label: 'Registered Players',
+                    value: '$totalPlayers',
+                    icon: Icons.people_outline,
+                    accent: AppColors.courtBlue,
+                    onTap: () => context.go('/players'),
+                  ),
+                  _MetricCard(
+                    label: 'Present Today',
+                    value: '$presentPlayers',
+                    icon: Icons.how_to_reg_outlined,
+                    accent: AppColors.success,
+                    onTap: () => context.go('/play'),
+                  ),
+                  _MetricCard(
+                    label: 'Courts (Live / Free)',
+                    value: '$activeCourts / $availableCourts',
+                    icon: Icons.grid_view_outlined,
+                    accent: AppColors.courtGold,
+                    onTap: () => context.go('/play'),
+                  ),
+                  _MetricCard(
+                    label: 'Waiting / Played',
+                    value: '$waitingPlayers / $completedMatches',
+                    icon: Icons.hourglass_bottom_outlined,
+                    accent: AppColors.courtPurple,
+                    onTap: () => context.go('/play'),
+                  ),
+                ],
+              ),
+            ] else ...[
+              const SectionHeader(title: 'Club Snapshot'),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _MetricCard(
+                      label: 'Club Roster',
+                      value: '$totalPlayers',
+                      icon: Icons.people_outline,
+                      accent: AppColors.courtBlue,
+                      onTap: () => context.go('/players'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _MetricCard(
+                      label: 'Standings',
+                      value: 'Top ${topPlayers.length.clamp(0, 3)}',
+                      icon: Icons.leaderboard_outlined,
+                      accent: AppColors.courtTeal,
+                      onTap: () => context.go('/rankings'),
+                    ),
+                  ),
+                ],
+              ),
+              if (topPlayers.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                SectionHeader(
+                  title: 'Top Rated Players',
+                  trailing: TextButton(
+                    onPressed: () => context.go('/rankings'),
+                    child: const Text('Standings'),
+                  ),
                 ),
-                _MetricCard(
-                  label: 'Present Today',
-                  value: '$presentPlayers',
-                  icon: Icons.how_to_reg_outlined,
-                  accent: AppColors.success,
-                ),
-                _MetricCard(
-                  label: 'Courts (Live / Free)',
-                  value: '$activeCourts / $availableCourts',
-                  icon: Icons.grid_view_outlined,
-                  accent: AppColors.courtGold,
-                ),
-                _MetricCard(
-                  label: 'Waiting / Played',
-                  value: '$waitingPlayers / $completedMatches',
-                  icon: Icons.hourglass_bottom_outlined,
-                  accent: AppColors.courtPurple,
+                const SizedBox(height: 6),
+                Card(
+                  child: Column(
+                    children: topPlayers.take(3).toList().asMap().entries.map((entry) {
+                      final i = entry.key;
+                      final p = entry.value;
+                      final stars = StarRatingHelper.starsForPlayer(
+                        elo: p.doublesRating,
+                        explicitSkillRating: p.skillRating,
+                        rankedMatchesPlayed: p.doublesRankedMatches,
+                      );
+                      final medalColor = switch (i) {
+                        0 => AppColors.accentGold,
+                        1 => const Color(0xFF94A3B8),
+                        _ => const Color(0xFFB45309),
+                      };
+                      return Column(
+                        children: [
+                          if (i > 0) const Divider(height: 1),
+                          ListTile(
+                            dense: true,
+                            leading: CircleAvatar(
+                              radius: 15,
+                              backgroundColor:
+                                  medalColor.withValues(alpha: 0.18),
+                              child: Text(
+                                '#${i + 1}',
+                                style: AppTextStyles.tabular.copyWith(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: medalColor,
+                                ),
+                              ),
+                            ),
+                            title: Text(
+                              p.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            trailing: StarRatingBadge(
+                              stars: stars,
+                              compact: true,
+                            ),
+                            onTap: () => context.push('/players/${p.id}'),
+                          ),
+                        ],
+                      );
+                    }).toList(),
+                  ),
                 ),
               ],
-            ),
+            ],
             const SizedBox(height: 18),
             const SectionHeader(title: 'Quick Actions'),
             const SizedBox(height: 10),
             Card(
-              child: Column(
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.emoji_events_outlined,
-                        color: AppColors.courtGold),
-                    title: const Text('Tournaments & Brackets',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: const Text(
-                        'Single Elimination, Round Robin & King of the Court'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => context.push('/tournaments'),
-                  ),
-                  const Divider(),
-                  ListTile(
-                    leading: const Icon(Icons.person_add_alt_1_outlined,
-                        color: AppColors.courtBlue),
-                    title: const Text('Player Directory',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: const Text(
-                        'Register players, batch import, view MMR & stats'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => context.go('/players'),
-                  ),
-                  const Divider(),
-                  ListTile(
-                    leading: const Icon(Icons.leaderboard_outlined,
-                        color: AppColors.success),
-                    title: const Text('Rankings & Standings',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: const Text(
-                        'Singles, Doubles, Monthly & Session leaderboards'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => context.go('/rankings'),
-                  ),
-                ],
+              child: ListTile(
+                leading: const Icon(Icons.emoji_events_outlined,
+                    color: AppColors.courtGold),
+                title: const Text('Tournaments & Brackets',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text(
+                    'Single/Double Elimination, Round Robin, Mixer & King of the Court'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push('/tournaments'),
               ),
             ),
           ],
@@ -187,6 +272,7 @@ class HomeScreen extends ConsumerWidget {
   Future<void> _openCreateSession(BuildContext context) async {
     final created = await showModalBottomSheet<bool>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => const CreateSessionSheet(),
     );
@@ -216,7 +302,7 @@ class _ActiveSessionHeroCard extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        color: AppColors.primaryNavy,
+        decoration: const BoxDecoration(gradient: AppColors.heroGradient),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -279,12 +365,12 @@ class _ActiveSessionHeroCard extends StatelessWidget {
                         const TextStyle(color: Colors.white70, fontSize: 12.5),
                   ),
                   const SizedBox(height: 14),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
                       _HeroPill(label: '$presentPlayers Players'),
-                      const SizedBox(width: 8),
                       _HeroPill(label: '$activeCourts In Play'),
-                      const SizedBox(width: 8),
                       _HeroPill(label: '$availableCourts Free'),
                     ],
                   ),
@@ -350,7 +436,7 @@ class _NoSessionHeroCard extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        color: AppColors.primaryNavy,
+        decoration: const BoxDecoration(gradient: AppColors.heroGradient),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -404,54 +490,73 @@ class _MetricCard extends StatelessWidget {
     required this.value,
     required this.icon,
     required this.accent,
+    this.onTap,
   });
 
   final String label;
   final String value;
   final IconData icon;
   final Color accent;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(icon, size: 16, color: accent),
                   ),
-                  child: Icon(icon, size: 16, color: accent),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    label,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                    overflow: TextOverflow.ellipsis,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-              ],
-            ),
-            Text(
-              value,
-              style: AppTextStyles.tabular.copyWith(
-                fontSize: 22,
-                fontWeight: FontWeight.w900,
-                letterSpacing: -0.5,
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    value,
+                    style: AppTextStyles.tabular.copyWith(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  if (onTap != null)
+                    Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 12,
+                      color: Theme.of(context).colorScheme.outline,
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

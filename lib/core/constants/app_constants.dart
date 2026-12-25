@@ -81,3 +81,81 @@ class RankTierInfo {
     return defaults.last;
   }
 }
+
+/// Converts internal matchmaking rating (default 1200) into friendly
+/// 2.0★–5.0★ pickleball half-star skill ratings for all user-facing UI.
+class StarRatingHelper {
+  const StarRatingHelper._();
+
+  static const List<double> selectableStars = [
+    2.0,
+    2.5,
+    3.0,
+    3.5,
+    4.0,
+    4.5,
+    5.0,
+  ];
+
+  static double snapHalfStar(double raw) {
+    final clamped = raw.clamp(1.0, 5.0);
+    return (clamped * 2).round() / 2.0;
+  }
+
+  static double starsFromElo(int elo) {
+    if (elo < 1000) return 2.0;
+    if (elo < 1100) return 2.5;
+    if (elo < 1250) return 3.0;
+    if (elo < 1350) return 3.5;
+    if (elo < 1450) return 4.0;
+    if (elo < 1600) return 4.5;
+    return 5.0;
+  }
+
+  static double starsForPlayer({
+    required int elo,
+    double? explicitSkillRating,
+    required int rankedMatchesPlayed,
+  }) {
+    if (explicitSkillRating != null && rankedMatchesPlayed == 0) {
+      return snapHalfStar(explicitSkillRating);
+    }
+    return starsFromElo(elo);
+  }
+
+  static int eloFromStars(double stars) {
+    final snapped = snapHalfStar(stars);
+    return (1200 + ((snapped - 3.0) * 200).round()).clamp(800, 1800);
+  }
+
+  static String labelForStars(double stars) {
+    if (stars < 2.5) return 'Beginner';
+    if (stars < 3.0) return 'Novice';
+    if (stars < 3.5) return 'Intermediate';
+    if (stars < 4.0) return 'Solid';
+    if (stars < 4.5) return 'Advanced';
+    if (stars < 5.0) return 'Competitive';
+    return 'Pro';
+  }
+
+  static Color colorForStars(double stars) {
+    if (stars < 2.5) return const Color(0xFF64748B);
+    if (stars < 3.0) return const Color(0xFFB45309);
+    if (stars < 3.5) return const Color(0xFF1D4ED8);
+    if (stars < 4.0) return const Color(0xFF0D9488);
+    if (stars < 4.5) return const Color(0xFFD97706);
+    if (stars < 5.0) return const Color(0xFF7E22CE);
+    return const Color(0xFFE5BE50);
+  }
+
+  static String formatStars(double stars) {
+    final snapped = snapHalfStar(stars);
+    return snapped.toStringAsFixed(1);
+  }
+
+  static String balanceLabel(double ratingDiff) {
+    if (ratingDiff <= 40) return 'Even Match';
+    if (ratingDiff <= 100) return 'Close Match';
+    return 'Mixed Skill';
+  }
+}

@@ -12,12 +12,22 @@ class AppColors {
   static const Color textMutedLight = Color(0xFF64748B);
   static const Color borderLight = Color(0xFFE2E8F0);
 
-  static const Color backgroundDark = Color(0xFF0A1420);
-  static const Color surfaceDark = Color(0xFF122031);
-  static const Color surfaceElevatedDark = Color(0xFF1A2D44);
+  static const Color backgroundDark = Color(0xFF09131F);
+  static const Color surfaceDark = Color(0xFF111F30);
+  static const Color surfaceElevatedDark = Color(0xFF1B3048);
   static const Color textDark = Color(0xFFF1F5F9);
   static const Color textMutedDark = Color(0xFF94A3B8);
-  static const Color borderDark = Color(0xFF233952);
+  static const Color borderDark = Color(0xFF284260);
+
+  static const LinearGradient heroGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [
+      Color(0xFF0E243B),
+      Color(0xFF163759),
+      Color(0xFF0F2942),
+    ],
+  );
 
   static const Color success = Color(0xFF16834B);
   static const Color warning = Color(0xFFD97706);
@@ -135,6 +145,12 @@ class AppTheme {
               const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
         ),
       ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: AppColors.primaryNavy,
+        foregroundColor: Colors.white,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: AppColors.primaryNavy,
@@ -173,6 +189,31 @@ class AppTheme {
             fontWeight: FontWeight.w500,
           );
         }),
+      ),
+    );
+  }
+
+  static ThemeData highContrastLight() {
+    final base = light();
+    return base.copyWith(
+      scaffoldBackgroundColor: Colors.white,
+      cardTheme: CardThemeData(
+        color: Colors.white,
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: AppColors.primaryNavy, width: 1.8),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.primaryNavy,
+          minimumSize: const Size(0, 46),
+          side: const BorderSide(color: AppColors.primaryNavy, width: 1.6),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+        ),
       ),
     );
   }
@@ -268,6 +309,12 @@ class AppTheme {
           textStyle:
               const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
         ),
+      ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: AppColors.accentGold,
+        foregroundColor: AppColors.primaryNavy,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
